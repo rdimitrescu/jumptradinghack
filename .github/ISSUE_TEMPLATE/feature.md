@@ -1,6 +1,6 @@
 ---
 name: Observer feature
-about: One feature of the eBPF observer, built by one agent and merged into main
+about: One feature of the eBPF observer, built by one agent and pushed to main
 title: "[F<id>] <feature name>"
 labels: ["feature"]
 assignees: []
@@ -12,11 +12,10 @@ assignees: []
 
 - [ ] **1. Backlog**: issue created from `docs/FEATURES.md`
 - [ ] **2. Picked up**: agent assigned on request
-- [ ] **3. In progress**: branch `feature/<issue#>-<slug>` created from `main`
+- [ ] **3. In progress**: working on `main`, rebased on the latest `origin/main`
 - [ ] **4. Verified**: acceptance check passed on a real run (`sudo -n` observer)
 - [ ] **5. Documented**: `docs/features/<slug>.md` written (feeds `REPORT.md`)
-- [ ] **6. PR open**: PR says `Closes #<issue#>`
-- [ ] **7. Merged into `main`**
+- [ ] **6. Pushed to `main`**: commit message ends with `Closes #<issue#>`
 
 | Field | Value |
 | ----- | ----- |
@@ -25,7 +24,6 @@ assignees: []
 | Priority | P1 / P2 / P3 |
 | Size | S (<1 h) / M (1-2 h) / L (>2 h) |
 | Agent | |
-| Branch | `feature/<issue#>-<slug>` |
 | Depends on | #<issue> or none |
 
 ## Goal
