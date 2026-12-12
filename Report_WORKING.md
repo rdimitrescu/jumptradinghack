@@ -123,6 +123,10 @@ features, for example, we drafted a list, wrote each one as an issue from a temp
 ran one agent per issue.
 - **Orchestration:** we ran the agents in Orca and reviewed each agent's work in the main
 orchestrator session.
+- **Research:** we used it to go through the research papers on this topic (latency tails, eBPF
+observability and its overhead) and existing tools, to see what engineers actually need.
+- **Reality checks:** we used it to test some of our ideas before building them.
+- **Code and testing:** it helped us generate code and tests, and run them on real workloads.
 - **Tests as a guardrail:** the unit tests let the agents find and fix their own mistakes. An agent
 could not push to `main` until its issue was resolved, so finished issues went straight into
 `main`.
