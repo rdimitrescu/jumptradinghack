@@ -33,6 +33,7 @@ Contents: [Build and run](#1-build-and-run) Â· [Architecture](#2-architecture) Â
 ## 1. Build and run
 
 ```console
+./quickstart.sh                            # fresh clone: prerequisites, build, live TUI (io-intensive/unix)
 bazel build //...                          # observer: bazel-bin/observer/observer (alias //observer:ublame)
 bazel test //...                           # unit tests (no root)
 ./run.sh <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer] [launch|attach]

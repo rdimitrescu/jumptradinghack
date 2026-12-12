@@ -2,6 +2,20 @@
 
 [![CI](https://github.com/rdimitrescu/jumptradinghack/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rdimitrescu/jumptradinghack/actions/workflows/ci.yml)
 
+## Quick start
+
+```console
+git clone git@github.com:rdimitrescu/jumptradinghack.git && cd jumptradinghack
+./quickstart.sh            # check, install (asks first), build, then the live TUI on io-intensive/unix
+./quickstart.sh --check    # only check the prerequisites and build
+```
+
+What it automates (Ubuntu/Debian): `sudo apt-get install clang llvm libbpf-dev libelf-dev
+zlib1g-dev linux-tools-common linux-tools-$(uname -r)` (bpftool); Bazel `.bazelversion` (bazelisk);
+`python3 -m pip install --user -r tools/requirements.txt` (rich, for you: the TUI does not run as
+root); `bazel build //...`; root for the observer (the `sudo -n` rule in `docs/WORKFLOW.md`, or your
+password once); `./run.sh io-intensive unix --tui` (`q` quits). `--yes` installs without asking.
+
 ## µblame: usage
 
 `git blame`, but for microseconds: an eBPF observer that explains why each

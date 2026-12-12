@@ -1,0 +1,2 @@
+# tools/tui.py (the live view behind ./run.sh ... --tui and ublame --tui)
+rich

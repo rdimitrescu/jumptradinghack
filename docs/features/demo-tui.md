@@ -26,6 +26,12 @@ Panels:
 
 Needs Python 3 and `rich`, no root.
 
+**How to start it (DI14, #62):** `./quickstart.sh` from a fresh clone (checks and installs
+the prerequisites, builds, opens the TUI on io-intensive/unix), or `./run.sh <workload> <ipc>
+--tui` (any role and mode). `run.sh --tui` runs `observer --all ... | tools/tui.py` with the
+TUI as you, not under sudo: sudo's `PATH` and `HOME` would hide a `pip --user` or `.venv` copy
+of rich (`tools/requirements.txt`). `q` quits; Ctrl-C also restores the terminal.
+
 ## How it was checked
 
 `--once` on the scenario results (`scenarios/run.sh`, #14):

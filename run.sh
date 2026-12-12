@@ -7,8 +7,19 @@
 #                               every syscall from the first one
 #             attach:           the observer attaches to an already running PID
 # Output:     results/<workload>-<ipc>-<role>.json (one JSON object per line)
+# --tui:      (anywhere in the arguments) show the live terminal view instead of
+#             writing results/: `observer --all ... | tools/tui.py`, the TUI run
+#             as you with .venv/bin/python3 or python3, whichever has rich
+#             (quickstart.sh installs it). Press q to quit.
 
 set -euo pipefail
+
+tui=0
+args=()
+for arg in "$@"; do
+	if [ "$arg" = --tui ]; then tui=1; else args+=("$arg"); fi
+done
+set -- ${args[@]+"${args[@]}"}
 
 usage() {
 	echo "Usage: $0 <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer] [launch|attach]" >&2
@@ -64,11 +75,48 @@ if [ ${#sudo[@]} -gt 0 ] && ! sudo -n "$bin/observer/observer" --help >/dev/null
 	}
 	sudo=(sudo)
 fi
-out=$root/results/$workload-$ipc-$role.json
-mkdir -p "$root/results"
+if [ "$tui" = 1 ]; then
+	# The TUI runs as the invoking user, not under sudo: sudo's PATH and HOME
+	# would hide a pip --user or .venv copy of rich. The observer writes into
+	# a FIFO the TUI reads; its stderr goes to a log, off the TUI's screen.
+	py=python3
+	"$root/.venv/bin/python3" -c 'import rich' 2>/dev/null && py=$root/.venv/bin/python3
+	"$py" -c 'import rich' 2>/dev/null || {
+		echo "error: --tui needs Python's rich: ./quickstart.sh installs it (or pip install --user -r tools/requirements.txt)." >&2
+		exit 1
+	}
+	tmp=$(mktemp -d)
+	out=$tmp/tui.fifo
+	mkfifo "$out"
+	# Background jobs start with SIGINT ignored: undo that so Ctrl-C reaches
+	# the TUI, which then restores the terminal.
+	(
+		trap - INT
+		exec "$py" "$root/tools/tui.py" <"$out"
+	) &
+	tui_pid=$!
+else
+	out=$root/results/$workload-$ipc-$role.json
+	mkdir -p "$root/results"
+fi
+flags=()
+[ "$tui" = 1 ] && flags=(--all)
 
 pids=()
 cleanup() {
+	if [ "$tui" = 1 ]; then
+		# Stop the TUI first (it restores the terminal), then show what the
+		# observer printed on stderr. After Ctrl-C it is already stopping:
+		# a second SIGINT during its exit would leave the terminal garbled.
+		for _ in 1 2 3 4 5 6 7 8 9 10; do
+			kill -0 "$tui_pid" 2>/dev/null || break
+			sleep 0.1
+		done
+		kill -INT "$tui_pid" 2>/dev/null || true
+		wait "$tui_pid" 2>/dev/null || true
+		[ -s "${log:-}" ] && cat "$log" >&2
+		rm -rf "$tmp" "${log:-}"
+	fi
 	kill "${pids[@]}" 2>/dev/null || true
 	wait 2>/dev/null || true
 }
@@ -93,7 +141,7 @@ if [ "$mode" = attach ]; then
 	target=$producer
 	[ "$role" = consumer ] && target=$consumer
 
-	"${sudo[@]}" "$bin/observer/observer" "$target" >"$out" &
+	"${sudo[@]}" "$bin/observer/observer" ${flags[@]+"${flags[@]}"} "$target" >"$out" &
 	pids+=("$!")
 
 	wait "$consumer" "$producer" || true
@@ -102,7 +150,7 @@ else
 	# programs are attached; it prints "Watching PID" at that point.
 	log=$(mktemp)
 	observe() {
-		"${sudo[@]}" "$bin/observer/observer" -- "$1" >"$out" 2>"$log" &
+		"${sudo[@]}" "$bin/observer/observer" ${flags[@]+"${flags[@]}"} -- "$1" >"$out" 2>"$log" &
 		observer=$!
 		pids+=("$observer")
 		until grep -q "Watching PID" "$log"; do
@@ -124,9 +172,13 @@ else
 	fi
 	pids+=("$other")
 
+	# The TUI keeps the last frame on screen until q.
+	[ "$tui" = 1 ] && { wait "$tui_pid" || true; exit 0; }
 	wait "$observer" "$other" || true
 	rm -f "$log"
 fi
+
+[ "$tui" = 1 ] && { wait "$tui_pid" || true; exit 0; }
 
 # In attach mode, let the observer emit the last interval.
 [ "$mode" = attach ] && sleep 1.5
