@@ -219,46 +219,75 @@ class LatencyChart:
         yield from console.render(legend, options)
 
 
-class Heatmap:
-    """Latency (log rows) x time (columns), colour = number of messages."""
+def distribution_panel(s):
+    """How latencies are distributed: one bar per latency range, with % and p50/p99 marks."""
+    if not s.msgs:
+        return panel(Text("waiting for messages…" if not s.done else "no messages", style=TH["dim"]),
+                     "How latency is distributed")
+    lats = sorted(m[1] for m in s.msgs)
+    n = len(lats)
+    p50, p99 = pct(lats, 0.5), pct(lats, 0.99)
+    # 1-2-5 ranges that cover the data, at most 8 rows
+    steps = []
+    v = 1.0
+    while v < lats[0]:
+        v *= 10
+    v /= 10
+    while not steps or steps[-1] <= lats[-1]:
+        for m in (1, 2, 5):
+            if v * m > lats[0] / 2 or not steps:
+                steps.append(v * m)
+        v *= 10
+    steps = [x for x in steps if x <= lats[-1] * 2]
+    edges = [0.0] + steps
+    while len(edges) > 9:  # merge to keep it compact
+        edges = edges[::2] if edges[-1] == edges[::2][-1] else edges[::2] + [edges[-1]]
+    if edges[-1] <= lats[-1]:
+        edges.append(lats[-1] * 1.0001)
+    t = Table(box=None, expand=True, show_edge=False, pad_edge=False, header_style=TH["dim"])
+    t.add_column("LATENCY", justify="right", no_wrap=True)
+    t.add_column("MESSAGES", ratio=1, no_wrap=True)
+    t.add_column("%", justify="right")
+    t.add_column("", no_wrap=True)
+    counts = []
+    k = 0
+    for lo, hi in zip(edges, edges[1:]):
+        c = 0
+        while k < n and lats[k] < hi:
+            c += 1
+            k += 1
+        counts.append((lo, hi, c))
+    top = max(c for _, _, c in counts) or 1
+    for lo, hi, c in counts:
+        if not c:
+            continue
+        rng = f"{fmt_us(lo) if lo else '0'} – {fmt_us(hi)}"
+        mark = []
+        if lo <= p50 < hi:
+            mark.append("← p50")
+        if lo <= p99 < hi:
+            mark.append("← p99")
+        hot = "← p99" in mark
+        t.add_row(rng, Text("█" * max(1 if c else 0, round(c / top * 30)), style=TH["bad"] if hot else TH["accent"]),
+                  f"{c / n * 100:.0f}%" if c / n >= 0.01 else "<1%", Text(" ".join(mark), style=f"bold {TH['bad'] if hot else TH['fg']}"))
+    return panel(t, "How latency is distributed")
 
-    def __init__(self, s, height):
-        self.s, self.height = s, height
 
-    def __rich_console__(self, console, options):
-        s = self.s
-        ylab = 9
-        w = max(10, options.max_width - ylab)
-        rows = max(3, self.height - 1)
-        dim = Style(color=TH["dim"])
-        if not s.msgs:
-            yield Text("", style=TH["dim"])
-            return
-        lats = [m[1] for m in s.msgs]
-        lo, hi = max(min(lats), 0.1), max(max(lats), 0.2)
-        llo, lhi = math.log10(lo), math.log10(hi * 1.0001)
-        rng = max(lhi - llo, 1e-9)
-        t0 = s.msgs[0][0]
-        span = max(s.msgs[-1][0] - t0, 1)
-        cells = [[0] * w for _ in range(rows)]
-        for m in s.msgs:
-            x = min(w - 1, int((m[0] - t0) / span * w))
-            y = rows - 1 - min(rows - 1, int((math.log10(max(m[1], lo)) - llo) / rng * rows))
-            cells[y][x] += 1
-        peak = max(max(r) for r in cells) or 1
-        ramp = TH["heat"]
-        for r in range(rows):
-            lab = fmt_us(10 ** (lhi - (r + 0.5) / rows * rng)) if r in (0, rows // 2, rows - 1) else ""
-            yield Segment(f"{lab:>{ylab - 1}} ", dim)
-            for c in cells[r]:
-                if not c:
-                    yield Segment("·" if r == rows - 1 else " ", Style(color=ramp[1]))
-                    continue
-                level = 1 + int((len(ramp) - 2) * math.sqrt(c / peak))
-                yield Segment("█", Style(color=ramp[min(level, len(ramp) - 1)]))
-            yield Segment("\n")
-        yield Segment(" " * ylab + "log latency × time · brighter = more messages", dim)
-        yield Segment("\n")
+def dominant(q, wcpu, k):
+    vals = dict(zip(PARTS, (q or 0, wcpu or 0, k or 0)))
+    total = sum(vals.values())
+    if not total:
+        return Text("")
+    p = max(vals, key=vals.get)
+    return Text(f"{vals[p] / total * 100:3.0f}% {PART_LABEL[p]}", style=f"bold {TH[p]}")
+
+
+def legend():
+    t = Text()
+    for p in PARTS:
+        t.append("■", style=TH[p])
+        t.append(f"{PART_LABEL[p]} ", style=TH["dim"])
+    return t
 
 
 def stacked_bar(q, wcpu, k, width):
@@ -316,44 +345,54 @@ def now_panel(s):
             t.append("no messages received\n\n", style=f"bold {TH['accent']}")
             d = s.last_sample or {}
             if d.get("syscall_count", 0) < 20:
-                t.append(f"target made {d.get('syscall_count', 0)} syscalls:\ndid the command start?\n"
+                t.append(f"the target made {d.get('syscall_count', 0)} syscalls: did the command start?\n"
                          "check the path after --\n\n", style=TH["accent"])
-            t.append("producer started first,\nsame directory?\nshm has no syscall to read.", style=TH["dim"])
+            t.append("producer started first, in the same directory?\n"
+                     "a producer has no messages to measure (only syscalls)\n"
+                     "shm and cpu-intensive have no timestamped packets to read", style=TH["dim"])
         else:
             t.append("waiting for messages…", style=TH["dim"])
         return panel(t, "Now")
-    p99 = pct(lats, 0.99)
-    t.append("LATENCY\n", style=TH["dim"])
-    kv(t, "  p50", f"{fmt_us(pct(lats, 0.5)):<10}", width=6)
-    kv(t, "p99", fmt_us(p99), f"bold {TH['bad'] if p99 > 1000 else TH['good']}", width=5)
+    p50, p99, p999 = pct(lats, 0.5), pct(lats, 0.99), pct(lats, 0.999)
+    big = f"bold {TH['bad'] if p99 > 1000 else TH['good']}"
+    t.append("LATENCY  ", style=TH["dim"])
+    t.append(f"{len(lats):,} messages\n", style=TH["dim"])
+    for name, v, st in (("p50", p50, "bold"), ("p99", p99, big), ("p99.9", p999, TH["fg"]), ("max", lats[-1], TH["fg"])):
+        t.append(f"  {name:<6}", style=TH["dim"])
+        t.append(f"{fmt_us(v):>10}\n", style=st)
     t.append("\n")
-    kv(t, "  max", f"{fmt_us(lats[-1]):<10}", width=6)
-    kv(t, "msgs", f"{len(lats):,}", width=5)
-    t.append("\n\n")
     have = [m for m in s.msgs if m[2] is not None]
     if have:
         sums = [sum(m[2 + k] or 0 for m in have) for k in range(3)]
         tot = sum(sums) or 1
-        t.append("WHERE THE TIME WENT\n", style=TH["dim"])
+        t.append("WHY  ", style=TH["dim"])
+        t.append("(share of the latency, avg per message)\n", style=TH["dim"])
+        words = {"queued": "waiting in the queue", "wait_cpu": "waiting for a CPU", "kernel": "kernel delivery"}
         for p, v in zip(PARTS, sums):
             share = v / tot * 100
-            bar = "█" * round(share / 10) if share >= 5 else "▏"
-            t.append(f"  {bar:<10}", style=TH[p])
-            t.append(f" {PART_LABEL[p]:<9}{share:5.1f}%\n", style=f"bold {TH[p]}" if share >= 50 else TH["fg"])
+            t.append(f"  {'█' * round(share / 5):<20}", style=TH[p])
+            t.append(f" {share:5.1f}%  ", style=f"bold {TH[p]}")
+            t.append(f"{words[p]:<21}", style=f"bold {TH[p]}" if share >= 50 else TH["fg"])
+            t.append(f"{fmt_us(v / len(have)):>9}\n", style=TH["dim"])
+        main = max(range(3), key=lambda k: sums[k])
+        verdict = {"queued": "→ the consumer is too slow for the feed",
+                   "wait_cpu": "→ another task is taking the consumer's CPU",
+                   "kernel": "→ time goes in the kernel / socket path"}[PARTS[main]]
+        t.append(f"  {verdict}\n", style=f"bold {TH[PARTS[main]]}")
         t.append("\n")
     d = s.last_sample or {}
     if d:
         t.append("SYSCALLS ", style=TH["dim"])
         t.append(f"{d.get('syscall_count', 0):,}", style=TH["fg"])
-        t.append(f"  err {d.get('syscall_errors', 0)}\n", style=TH["dim"])
+        t.append(f" (errors {d.get('syscall_errors', 0)}) in the last Sample\n", style=TH["dim"])
         h = d.get("syscall_duration_histogram", [])
         if h:
-            t.append("  <10µ <100µ <1m <10m ≥10m\n", style=TH["dim"])
-            t.append("  " + " ".join(f"{v:>4}" for v in h) + "\n")
+            t.append("  <10µs  <100µs  <1ms  <10ms  ≥10ms\n", style=TH["dim"])
+            t.append("  " + "".join(f"{v:<{w}}" for v, w in zip(h, (7, 8, 6, 7, 6))) + "\n")
         if "bpf_ns_per_message" in d:
             t.append("COST     ", style=TH["dim"])
             t.append(f"{d['bpf_ns_per_message'] / 1e3:.2f}µs", style=TH["accent"])
-            t.append(" BPF/msg\n", style=TH["dim"])
+            t.append(" of BPF per message\n", style=TH["dim"])
         if d.get("undecoded_reads") or d.get("ringbuf_drops"):
             t.append("LOST     ", style=TH["dim"])
             t.append(f"undecoded {d.get('undecoded_reads', 0)}  drops {d.get('ringbuf_drops', 0)}\n")
@@ -394,15 +433,24 @@ def culprit_panel(s):
     return panel(Group(*body), "Culprits")
 
 
-def slowest_panel(s, rows):
+def slowest_panel(s, rows, detail=False):
     t = Table(box=None, expand=True, show_edge=False, pad_edge=False, header_style=TH["dim"])
-    for col, j in (("SYMBOL", "left"), ("LATENCY", "right"), ("QUEUED", "right"),
-                   ("WAIT CPU", "right"), ("KERNEL", "right"), ("BREAKDOWN", "left"), ("CULPRIT", "left")):
-        t.add_column(col, justify=j, no_wrap=True, ratio=3 if col == "BREAKDOWN" else None)
+    t.add_column("SYMBOL", no_wrap=True)
+    t.add_column("LATENCY", justify="right", no_wrap=True)
+    t.add_column(legend(), no_wrap=True)
+    t.add_column("MOSTLY", no_wrap=True)
+    if detail:
+        t.add_column("QUEUED", justify="right", no_wrap=True)
+        t.add_column("WAIT CPU", justify="right", no_wrap=True)
+        t.add_column("KERNEL", justify="right", no_wrap=True)
+    t.add_column("CULPRIT", no_wrap=True)
     for r in s.slowest[:rows]:
-        t.add_row(Text(r[5], style=TH["accent"]), Text(fmt_us(r[1]), style="bold"), fmt_us(r[2]),
-                  fmt_us(r[3]), fmt_us(r[4]), stacked_bar(r[2], r[3], r[4], 26), r[6])
-    return panel(t, "Slowest messages")
+        row = [Text(r[5], style=TH["accent"]), Text(fmt_us(r[1]), style="bold"),
+               stacked_bar(r[2], r[3], r[4], 24), dominant(r[2], r[3], r[4])]
+        if detail:
+            row += [fmt_us(r[2]), fmt_us(r[3]), fmt_us(r[4])]
+        t.add_row(*row, r[6])
+    return panel(t, "Slowest messages · what each one was waiting for")
 
 
 def diagnosis_panel(s):
@@ -477,7 +525,7 @@ from every packet in the kernel (eBPF) and splits the latency into three parts:
   Message latency   each message's latency over time; the strip below shows which
                     part dominated at each moment (red = waiting for a CPU)
   Now               p50 / p99, the split in %, the required syscall histogram, the cost
-  Latency heatmap   where latencies cluster over time (log scale)
+  Distribution      how many messages fell in each latency range, with p50 / p99
   Culprits          who ran on the consumer's core while it waited, and how much of
                     the wait they explain (low coverage = not contention, e.g. a quota)
   Slowest messages  the worst messages, each with its breakdown bar
@@ -494,13 +542,13 @@ def render(s):
         if s.page == 3:
             bodies = [Layout(panel(Text.from_markup(HELP), "Help"))]
         elif s.page == 2:
-            bodies = [Layout(slowest_panel(s, rows=40))]
+            bodies = [Layout(slowest_panel(s, rows=40, detail=True))]
         else:
-            top = Layout(name="top", size=16)
-            top.split_row(Layout(panel(LatencyChart(s, 14), "Message latency"), ratio=3),
-                          Layout(now_panel(s), ratio=1, minimum_size=36))
+            top = Layout(name="top", size=19)
+            top.split_row(Layout(panel(LatencyChart(s, 17), "Message latency over time"), ratio=3),
+                          Layout(now_panel(s), ratio=2, minimum_size=62))
             mid = Layout(name="mid", size=11)
-            mid.split_row(Layout(panel(Heatmap(s, 9), "Latency heatmap"), ratio=3),
+            mid.split_row(Layout(distribution_panel(s), ratio=3),
                           Layout(culprit_panel(s), ratio=2))
             bot = Layout(name="bot")
             bot.split_row(Layout(slowest_panel(s, rows=8), ratio=3), Layout(diagnosis_panel(s), ratio=2))

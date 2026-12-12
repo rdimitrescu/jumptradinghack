@@ -81,10 +81,10 @@ who → what to do.
 | Panel | Shows |
 | ----- | ----- |
 | Message latency | braille line of each message's latency over time (max per time slice), y axis, and a **cause strip** under it: the part that dominated at each moment (amber queued, red waiting for a CPU, blue kernel) |
-| Now | p50 / p99 / max, the split in %, the required syscall histogram, BPF cost per message |
-| Latency heatmap | log latency × time, brighter = more messages |
+| Now | p50 / p99 / p99.9 / max; **WHY**: share of queued / waiting for a CPU / kernel with bars, avg per message and a one-line verdict ("the consumer is too slow for the feed", "another task is taking the consumer's CPU"); the required syscall histogram; BPF cost per message |
+| How latency is distributed | one bar per latency range (1-2-5 steps) with % of messages and the ranges holding p50 and p99 marked |
 | Culprits | who held the consumer's core, messages, run time, share bar, coverage gauge (warns under 50 %: quota throttling?) |
-| Slowest messages | symbol, latency, queued / wait cpu / kernel and a stacked breakdown bar, culprit |
+| Slowest messages | symbol, latency, a stacked bar with its legend in the header, MOSTLY ("79% wait cpu"), culprit; page 2 adds the three parts in µs |
 | Diagnosis & fixes | D's findings with the `$ fix` command and expected p99, B's fix ranking ("not worth it" under 5 %) |
 
 Pages: `1` Overview, `2` Messages (40 slowest), `3` Help. Keys: `space` pause, `t` theme
