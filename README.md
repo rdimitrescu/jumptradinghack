@@ -27,6 +27,7 @@ sudo $O --help
 | `--breakdown` | `queued_us` / `wait_cpu_us` / `kernel_us` per message (A2) |
 | `--culprit`, `--cost`, `--diagnose`, `--rank`, `--all` | A3, C, D, B (as they land) |
 | `--sched` | `cpu_time_ms` (cumulative), `cpu_percent`, `context_switches` (voluntary / involuntary), `cpu_migrations` per Sample (I05/I06) |
+| `--per-syscall` | `per_syscall`: count, errors and the 5-bucket histogram per syscall name, top 10 by count plus any that failed (I01) |
 | `--slower-than T`, `--symbol SYM` | filters: drop message lines only, Samples always print |
 | `--tui` | live terminal view (`tools/tui.py`) instead of JSON; alone it turns on `--all` |
 | `-i T`, `-d T`, `-o FILE`, `-q`, `-v` | interval, duration, output file, quiet, verbose |

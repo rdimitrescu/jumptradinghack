@@ -45,7 +45,7 @@ static void test_features_imply(void)
 
 	CHECK(parse(ARGC(ARGV("--all", "-p", "7")), b, &o) == CLI_OK);
 	CHECK(o.latency && o.breakdown && o.culprit && o.cost && o.diagnose &&
-	      o.rank && o.sched);
+	      o.rank && o.sched && o.per_syscall);
 
 	CHECK(parse(ARGC(ARGV("--cost", "-p", "7")), c, &o) == CLI_OK);
 	CHECK(o.cost && !o.latency && !o.sched);
@@ -62,6 +62,19 @@ static void test_sched(void)
 
 	CHECK(parse(ARGC(ARGV("-p", "7")), b, &o) == CLI_OK);
 	CHECK(!o.sched); /* off by default: required Sample only */
+}
+
+static void test_per_syscall(void)
+{
+	struct cli_opts o;
+	char **a = ARGV("--per-syscall", "--", "./c");
+	char **b = ARGV("--", "./c");
+
+	CHECK(parse(ARGC(ARGV("--per-syscall", "--", "./c")), a, &o) == CLI_OK);
+	CHECK(o.per_syscall && !o.sched && !o.latency);
+
+	CHECK(parse(ARGC(ARGV("--", "./c")), b, &o) == CLI_OK);
+	CHECK(!o.per_syscall); /* off by default: required Sample only */
 }
 
 static void test_filters_and_output(void)
@@ -143,6 +156,7 @@ int main(void)
 	test_assignment_forms();
 	test_features_imply();
 	test_sched();
+	test_per_syscall();
 	test_filters_and_output();
 	test_tui();
 	test_durations();

@@ -12,13 +12,14 @@ struct cli_opts {
 	char **cmd; /* argv of the command to launch, NULL-terminated */
 
 	/* FEATURES (syscall Samples are always printed) */
-	bool latency;	/* A1: per-message latency events */
-	bool breakdown; /* A2: queued / wait_cpu / kernel (implies latency) */
-	bool culprit;	/* A3: who held the CPU (implies breakdown) */
-	bool cost;	/* C: the observer's own cost */
-	bool diagnose;	/* D: structured findings */
-	bool rank;	/* B: fix ranking */
-	bool sched;	/* I05/I06: CPU time, context switches, migrations */
+	bool latency;	  /* A1: per-message latency events */
+	bool breakdown;	  /* A2: queued / wait_cpu / kernel (implies latency) */
+	bool culprit;	  /* A3: who held the CPU (implies breakdown) */
+	bool cost;	  /* C: the observer's own cost */
+	bool diagnose;	  /* D: structured findings */
+	bool rank;	  /* B: fix ranking */
+	bool sched;	  /* I05/I06: CPU time, context switches, migrations */
+	bool per_syscall; /* I01: count/errors/histogram per syscall */
 
 	/* FILTERS: only drop message event lines; Samples always print */
 	double slower_than_us; /* 0 = no filter */

@@ -24,6 +24,7 @@
 #include "diagnose.h"
 #include "observer.h"
 #include "observer.skel.h"
+#include "persys_api.h"
 #include "sched_api.h"
 #include "stats.h"
 
@@ -235,6 +236,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 	}
 	if (opts.sched)
 		sched_print_keys(); /* I05/I06 keys */
+	if (opts.per_syscall)
+		persys_print_keys(); /* I01 keys */
 	printf("}\n");
 	/*
 	 * The reader went away (e.g. q in the TUI, or `| head`): stop like
@@ -410,6 +413,12 @@ int main(int argc, char **argv)
 				"without --sched\n");
 		opts.sched = false;
 	}
+	/* I01 (#17): per-syscall breakdown, behind --per-syscall. */
+	if (opts.per_syscall && persys_open(pid)) {
+		fprintf(stderr, "Per-syscall stats unavailable; continuing "
+				"without --per-syscall\n");
+		opts.per_syscall = false;
+	}
 	/* C (#11): the observer's own cost, behind --cost. */
 	if (opts.cost) {
 		if (cost_open())
@@ -418,6 +427,7 @@ int main(int argc, char **argv)
 		cost_add_object(skel->obj);
 		cost_add_object(blame_object());
 		cost_add_object(sched_object());
+		cost_add_object(persys_object());
 	}
 	/* run.sh waits for this line, so it is printed even with -q. */
 	if (!opts.tui)
@@ -468,6 +478,7 @@ out:
 	cost_close();
 	blame_close();
 	sched_close();
+	persys_close();
 	if (tui > 0) {
 		/* EOF tells the TUI the run is over; it stays up until Ctrl-C. */
 		fclose(stdout);

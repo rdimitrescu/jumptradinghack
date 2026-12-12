@@ -90,6 +90,32 @@ cc_library(
     includes = ["."],
 )
 
+# I01 (#17): per-syscall breakdown (--per-syscall).
+genrule(
+    name = "persys_bpf_o",
+    srcs = [
+        "bucket.h",
+        "persys.bpf.c",
+        "persys.h",
+        ":vmlinux_h",
+    ],
+    outs = ["persys.bpf.o"],
+    cmd = "clang -g -O2 -target bpf -I$(RULEDIR) -c $(location persys.bpf.c) -o $@",
+)
+
+genrule(
+    name = "persys_skel_h",
+    srcs = [":persys_bpf_o"],
+    outs = ["persys.skel.h"],
+    cmd = SET_PATH + BPFTOOL + " gen skeleton $(location :persys_bpf_o) > $@",
+)
+
+cc_library(
+    name = "persys_skel",
+    hdrs = [":persys_skel_h"],
+    includes = ["."],
+)
+
 cc_binary(
     name = "observer",
     srcs = [
@@ -100,9 +126,13 @@ cc_binary(
         "cost.h",
         "main.c",
         "observer.h",
+        "persys.c",
+        "persys.h",
+        "persys_api.h",
         "sched.c",
         "sched.h",
         "sched_api.h",
+        "sysnames.h",
     ],
     copts = [
         "-Wall",
@@ -114,6 +144,7 @@ cc_binary(
         ":cli",
         ":diagnose",
         ":observer_skel",
+        ":persys_skel",
         ":rank",
         ":sched_skel",
         ":stats",

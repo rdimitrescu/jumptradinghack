@@ -49,6 +49,9 @@ void cli_usage(FILE *f, const char *prog)
 		"      --sched            CPU time, cpu_percent, context "
 		"switches,\n"
 		"                         CPU migrations (I05/I06)\n"
+		"      --per-syscall      count, errors, duration histogram "
+		"per syscall\n"
+		"                         (top 10 per interval) (I01)\n"
 		"      --all              every feature above\n"
 		"\n"
 		"FILTERS (drop message event lines only)\n"
@@ -123,6 +126,7 @@ enum {
 	OPT_DIAGNOSE,
 	OPT_RANK,
 	OPT_SCHED,
+	OPT_PER_SYSCALL,
 	OPT_ALL,
 	OPT_SLOWER,
 	OPT_SYMBOL,
@@ -140,6 +144,7 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 		{"diagnose", no_argument, NULL, OPT_DIAGNOSE},
 		{"rank", no_argument, NULL, OPT_RANK},
 		{"sched", no_argument, NULL, OPT_SCHED},
+		{"per-syscall", no_argument, NULL, OPT_PER_SYSCALL},
 		{"all", no_argument, NULL, OPT_ALL},
 		{"slower-than", required_argument, NULL, OPT_SLOWER},
 		{"symbol", required_argument, NULL, OPT_SYMBOL},
@@ -178,7 +183,7 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 		case OPT_ALL:
 			o->latency = o->breakdown = o->culprit = true;
 			o->cost = o->diagnose = o->rank = true;
-			o->sched = true;
+			o->sched = o->per_syscall = true;
 			break;
 		case OPT_CULPRIT:
 			o->culprit = true;
@@ -196,6 +201,9 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 			break;
 		case OPT_SCHED:
 			o->sched = true;
+			break;
+		case OPT_PER_SYSCALL:
+			o->per_syscall = true;
 			break;
 		case OPT_DIAGNOSE:
 			/* D classifies A3's culprits; B fills "after" */
@@ -278,10 +286,10 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 		}
 		/* Without a feature flag, the TUI shows everything (= --all). */
 		if (!o->latency && !o->cost && !o->diagnose && !o->rank &&
-		    !o->sched) {
+		    !o->sched && !o->per_syscall) {
 			o->latency = o->breakdown = o->culprit = true;
 			o->cost = o->diagnose = o->rank = true;
-			o->sched = true;
+			o->sched = o->per_syscall = true;
 		}
 	}
 
