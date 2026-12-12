@@ -36,6 +36,9 @@ baseline; a deliberately worse version is checked to fail.
 - **Scenarios** (noisy neighbour, CPU quota, memory, baseline) run more than once each.
 - **Agent loop:** every fix is judged by a rerun of the same workload, not by the estimate.
 
+
+**The assignment questions (Q1–Q3), with every table and number:** [docs/ANALYSIS.md](docs/ANALYSIS.md)
+
 ---
 
 ## 1. Features

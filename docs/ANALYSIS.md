@@ -1,6 +1,6 @@
-# µblame: full report (evidence)
+# µblame: analysis and the assignment questions (Q1–Q3)
 
-> The short report is [../REPORT.md](../REPORT.md). This is the complete version: every table, every number, every feature.
+> The report is [../REPORT.md](../REPORT.md). This file has the analysis: the answers to Q1–Q3 with every table, and each feature in detail.
 
 The required observer attaches to a process and prints, every second, how many
 syscalls it made and how long they took. We built it, checked it against strace,
@@ -183,7 +183,7 @@ mechanism as much as on the mechanism.**
 - The count also depends on the machine. On bare metal with the **HPET** clocksource
   (TSC marked unstable at boot), the vDSO falls back to a real `clock_gettime` syscall. So
   the same io-intensive binary makes **4 syscalls per update instead of 3** (≈39,800 vs
-  ≈30,000, [docs/REPORT-alex.md](REPORT-alex.md); `--per-syscall` shows
+  ≈30,000, [docs/REPORT-alex.md](the second machine's run); `--per-syscall` shows
   `clock_gettime` 2,072 per 2,072 messages). These calls are fast (`<10us`): they inflate the
   count, not the tail.
 
@@ -236,7 +236,7 @@ the slow bucket, and those are the `fsync`s.**
   ([per-syscall.md](features/per-syscall.md)). The slow bucket measures the disk, not the IPC.
 - **Reproducibility across two machines:** the same `fsync` lands in `<10ms` on the VMware
   virtual disk and in `<1ms` on bare-metal NVMe. The whole io-intensive run takes ~11 s
-  against ~5-6 s ([docs/REPORT-alex.md](REPORT-alex.md)). Syscall counts in cpu-intensive
+  against ~5-6 s ([docs/REPORT-alex.md](the second machine's run)). Syscall counts in cpu-intensive
   match on both machines once start-up is excluded (attach-mode first run: 8 / 15 / 9,990).
 - cpu-intensive/unix hides a long wait. The consumer sits ~8 s in a single `readv` waiting
   for the batch. In attach mode that call began before the attach, so it shows up as one
