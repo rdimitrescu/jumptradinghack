@@ -15,6 +15,7 @@
 #include <linux/types.h>
 #include <bpf/libbpf.h>
 
+#include "blame_api.h"
 #include "observer.h"
 #include "observer.skel.h"
 
@@ -184,19 +185,47 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		printf("%s%llu", b ? "," : "",
 		       (unsigned long long)s->duration_hist[b]);
-	printf("]}\n");
+	printf("]");
+	blame_print_keys(); /* A1 keys, appended after the required ones */
+	printf("}\n");
 	fflush(stdout);
 }
 
+static long long now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+}
+
+/*
+ * Waits one Interval, printing message events as they arrive.
+ * Returns 1 if the Target exited, 0 at the end of the Interval, -errno on error.
+ */
 static int wait_target_exit(int pidfd)
 {
-	struct pollfd pfd = {.fd = pidfd, .events = POLLIN};
+	long long deadline = now_ms() + SAMPLE_INTERVAL_MS;
+	struct pollfd pfd[2] = {
+		{.fd = pidfd, .events = POLLIN},
+		{.fd = blame_fd(), .events = POLLIN},
+	};
+	int nfds = pfd[1].fd >= 0 ? 2 : 1;
+	long long left;
 	int n;
 
-	n = poll(&pfd, 1, SAMPLE_INTERVAL_MS);
-	if (n < 0)
-		return errno == EINTR ? 0 : -errno;
-	return n > 0;
+	while ((left = deadline - now_ms()) > 0) {
+		n = poll(pfd, nfds, (int)left);
+		if (n < 0)
+			return errno == EINTR ? 0 : -errno;
+		if (nfds == 2 && (pfd[1].revents & POLLIN))
+			blame_consume();
+		if (pfd[0].revents & POLLIN) {
+			blame_consume();
+			return 1;
+		}
+	}
+	return 0;
 }
 
 static int emit_sample(const struct bpf_map *map, struct syscall_stats *percpu,
@@ -277,6 +306,9 @@ int main(int argc, char **argv)
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
+	if (blame_open(pid))
+		fprintf(stderr, "Per-message latency (A1) unavailable; "
+				"continuing with syscall stats only\n");
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 	if (child > 0 && kill(child, SIGCONT)) {
 		perror("resume workload");
@@ -311,6 +343,7 @@ out:
 			kill(child, SIGTERM);
 		waitpid(child, NULL, 0);
 	}
+	blame_close();
 	observer_bpf__destroy(skel);
 	free(percpu);
 	if (pidfd >= 0)

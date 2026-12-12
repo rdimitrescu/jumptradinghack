@@ -1,0 +1,32 @@
+/* Types shared by blame.bpf.c and blame.c (A1: per-message latency). */
+#ifndef BLAME_H
+#define BLAME_H
+
+/*
+ * The workloads send one PacketData per message, in two layouts:
+ *   unix-sock / shm:  { timespec ts; uint price; char symbol[7]; } -> 32 bytes
+ *   net-sock(-iovec): #pragma pack(1) { char symbol[7]; uint price; timespec ts; } -> 27 bytes
+ * The producer stamps ts with CLOCK_MONOTONIC, the clock bpf_ktime_get_ns() reads.
+ */
+#define PKT_UNIX_SIZE 32
+#define PKT_NET_SIZE 27
+#define BLAME_MAX_IOV 64
+
+struct msg_event {
+	__u64 now_ns;	  /* bpf_ktime_get_ns() when the read returned */
+	__u64 latency_ns; /* now_ns - producer timestamp */
+	__u32 tid;
+	__u32 cpu;
+	__u32 price;
+	char symbol[8];
+};
+
+enum blame_counter {
+	BLAME_MESSAGES,	 /* packets decoded and sent to user space */
+	BLAME_UNDECODED, /* packet-sized reads that did not hold whole packets */
+	BLAME_BAD_TIMESTAMPS, /* decoded, but the timestamp is not plausible */
+	BLAME_RB_DROPS,	      /* ring buffer full */
+	BLAME_NR_COUNTERS,
+};
+
+#endif /* BLAME_H */

@@ -40,9 +40,36 @@ cc_library(
     includes = ["."],
 )
 
+genrule(
+    name = "blame_bpf_o",
+    srcs = [
+        "blame.bpf.c",
+        "blame.h",
+        ":vmlinux_h",
+    ],
+    outs = ["blame.bpf.o"],
+    cmd = "clang -g -O2 -target bpf -I$(RULEDIR) -c $(location blame.bpf.c) -o $@",
+)
+
+genrule(
+    name = "blame_skel_h",
+    srcs = [":blame_bpf_o"],
+    outs = ["blame.skel.h"],
+    cmd = SET_PATH + BPFTOOL + " gen skeleton $(location :blame_bpf_o) > $@",
+)
+
+cc_library(
+    name = "blame_skel",
+    hdrs = [":blame_skel_h"],
+    includes = ["."],
+)
+
 cc_binary(
     name = "observer",
     srcs = [
+        "blame.c",
+        "blame.h",
+        "blame_api.h",
         "main.c",
         "observer.h",
     ],
@@ -51,5 +78,8 @@ cc_binary(
         "-Wextra",
     ],
     linkopts = ["-lbpf"],
-    deps = [":observer_skel"],
+    deps = [
+        ":blame_skel",
+        ":observer_skel",
+    ],
 )
