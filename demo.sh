@@ -1,7 +1,7 @@
 #!/bin/bash
 # µblame in one command (about 1 minute):
-#   1. the agent loop, live: noisy neighbour on the consumer's core -> µblame finds it ->
-#      the agent applies the fix -> µblame reruns and verifies it (~5 s)
+#   1. the agent loop, live in the TUI: run 1 shows the noisy neighbour and the finding ->
+#      the agent applies the fix -> run 2 shows 'nothing to fix' (q moves to the next screen)
 #   2. the TUI replaying the recorded noisy-neighbour run, slowed down (press q to quit)
 #   SPEED=0.0005 ./demo.sh   slower replay
 #   3. the TUI replaying io-intensive in real time: the slow consumer (one fsync per message)
@@ -20,7 +20,7 @@ if [ "${1:-}" != --tui-only ]; then
 	fi
 	echo
 	echo "== 1. the agent loop: find, fix, verify"
-	tools/agent_loop.py || true
+	tools/agent_loop.py --tui || true
 	echo
 	printf "== 2. press Enter for the TUI replaying the noisy-neighbour run (q quits it) "
 	read -r _ </dev/tty || true
