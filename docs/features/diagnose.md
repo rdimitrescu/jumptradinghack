@@ -45,6 +45,7 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | `evidence.wait_cpu_share_pct` | Σ `wait_cpu` / Σ latency over the run. |
 | `evidence.culprit_attributed_pct` | Σ `culprits_ran_us` / Σ `wait_cpu`: how much of the waiting A3 put a name on. |
 | `evidence.culprit_ran_us` | Contention only: the culprit group's run time on the CPU while the consumer waited. |
+| `evidence.sched` | Only when `--sched` ran (always with `--diagnose`): the run totals (DI6) as raw counters, `{"cpu_percent","voluntary","involuntary","migrations"}`. `cpu_percent` = CPU time / wall time from attach to the last Sample. Quota findings add `quota_pct` = `cpu.max` quota / period, in the same unit (% of one CPU). See [Scheduler evidence](#scheduler-evidence-di8-56). |
 | `fix` | A command a person can run. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads), one per pid of the group, joined with `; ` (`taskset -a -cp 0-2,4-19 5121; taskset -a -cp 0-2,4-19 5122`). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
 | `expected_p99_us.before` | p99 latency of the run (same rank as the Sample's `p99`). |
 | `expected_p99_us.after` | p99 without the culprit, from B (`rank_best_p99_after_us()`, `observer/rank.h`). Only the top `cpu_contention` finding gets it, since B's number belongs to its best-ranked culprit. It is `null` for other findings and for a quota: B models removing a task, not lifting a quota. |
@@ -157,9 +158,9 @@ voluntary and involuntary switches, migrations) and `persys_run_totals()`
 count from attach up to the **last Sample**, so they equal the sum of the
 Interval keys (a Ctrl-C between Samples does not add a partial Interval).
 `main.c` hands them to D with `diagnose_set_sched_totals()` and
-`diagnose_set_syscall_totals()` just before `diagnose_finish()`. D only stores
-them for now: no new finding and no output change. DI7 (#55) and DI8 (#56)
-will use them as evidence.
+`diagnose_set_syscall_totals()` just before `diagnose_finish()`. DI8 (#56)
+prints the `--sched` totals as `evidence.sched` (below); DI7 (#55) will use them
+for slow_consumer.
 
 Checked with a temporary stderr dump of the stored totals (removed before the
 commit) against the Samples of the same run. Producer and consumer were pinned
@@ -175,6 +176,47 @@ startup syscall that missed the top 10 in the first Interval is in the totals
 but never printed. Summed over every syscall, the totals' counts still equal the
 sum of the required `syscall_count` key: 180 = 180 (market-data) and 30148 =
 30148 (io-intensive).
+
+### Scheduler evidence (DI8, #56)
+
+Each finding carries the `--sched` run totals as raw counters, next to A1-A3's
+evidence. D draws no conclusion from them; they are there to read. Example from
+a real quota run (`CPUQuota=1%`, market-data/unix):
+
+```json
+"evidence":{...,"sched":{"cpu_percent":5.8,"voluntary":11,"involuntary":3,
+                         "migrations":2,"quota_pct":1.0}}
+```
+
+Measured on market-data/unix, `--diagnose`, consumer launched by the observer.
+Other agents' workloads were running on the machine at the same time, so the
+timings are noisy. Neighbour = two `sh` busy loops pinned to CPU 11, with the
+consumer pinned to CPU 11 too. Baseline = the consumer pinned to CPU 11 alone; it
+has no finding, so its numbers are summed from its Samples.
+
+| Run | Runs | Finding | `involuntary` | `migrations` | `cpu_percent` |
+| --- | ---: | ------- | ------------- | ------------ | ------------- |
+| Baseline (pinned, CPU 11) | 3 | none | 2, 2, 3 | 3, 2, 3 | 19.8, 21.7, 20.4 |
+| Neighbour (2 busy loops, CPU 11) | 4 | `cpu_contention` (`sh`) in all 4 | 2, 3, 1, 1 | 3, 3, 1, 1 | 14.4, 8.9, 10.6, 12.6 |
+| `CPUQuota=1%` (`systemd-run --user --scope`) | 2 | `cpu_quota_throttling` on try 2 | 3 | 2 | 5.8 (`quota_pct` 1.0) |
+
+What it shows, on this workload:
+
+- **`involuntary` does not separate neighbour from baseline** (2, 3, 1, 1 vs 2, 2,
+  3). The consumer sleeps in `recvfrom` (a voluntary switch) and, once woken,
+  waits for the CPU behind the busy loops: that is wakeup latency, not
+  preemption, so it never counts as involuntary. The few switches in every
+  run come from startup.
+- **`cpu_percent` does separate them** (8.9-14.4 vs 19.8-21.7): with the CPU
+  shared, the same work stretches over a longer wall time.
+- **Under a `systemd-run` quota, `cpu_percent` is not the quota's share.** The
+  run's CPU time (6.1 ms) includes ~5 ms of `systemd-run`'s own startup, which runs
+  under the same tgid before it execs the consumer and outside the quota. The
+  quota try that was not throttled also used 6.4 ms, against ~1.5 ms in the
+  taskset baseline. The whole run is ~100 ms, about one CFS period, so even
+  the consumer's own share is averaged over a single period.
+- **The quota throttled 1 of 2 tries** (the first run's 100 messages all fit
+  in the first period's 1 ms of quota).
 
 ## Grouping by command (DI1, #49)
 

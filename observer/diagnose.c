@@ -241,6 +241,35 @@ struct run_totals {
 	double wait_us, latency_us, culprits_us;
 };
 
+/*
+ * DI8 (#56): ,"sched":{...} inside evidence, the --sched run totals (DI6) as
+ * raw counters. Nothing when no totals were set (no --sched). Every kind gets
+ * cpu_percent (CPU time / wall time since attach) and the three switch
+ * counters; cpu_quota_throttling adds quota_pct (cpu.max quota / period).
+ * slow_consumer (DI7, #55, not on main yet): add here
+ *   ,"voluntary_per_message":voluntary / n_msgs
+ */
+static void print_sched_evidence(FILE *out, enum diag_kind kind)
+{
+	const struct diag_sched_totals *s = diagnose_sched_totals();
+	double quota, period;
+
+	if (!s)
+		return;
+	fputs(",\"sched\":{\"cpu_percent\":", out);
+	if (s->wall_ms > 0)
+		fprintf(out, "%.1f", 100.0 * s->cpu_time_ms / s->wall_ms);
+	else
+		fputs("null", out);
+	fprintf(out,
+		",\"voluntary\":%llu,\"involuntary\":%llu,\"migrations\":%llu",
+		s->voluntary, s->involuntary, s->migrations);
+	if (kind == DIAG_CPU_QUOTA_THROTTLING &&
+	    sscanf(cg_cpu_max, "%lf %lf", &quota, &period) == 2 && period > 0)
+		fprintf(out, ",\"quota_pct\":%.1f", 100.0 * quota / period);
+	fputc('}', out);
+}
+
 /* One culprit group: every pid seen with one comm (DI1, #49). */
 struct culprit_acc {
 	pid_t pid; /* the first pid seen */
@@ -294,6 +323,7 @@ static void print_finding(FILE *out, const struct diag_finding *f,
 		t->wait_us ? 100.0 * t->culprits_us / t->wait_us : 0.0);
 	if (f->kind == DIAG_CPU_CONTENTION)
 		fprintf(out, ",\"culprit_ran_us\":%.3f", culprit_ran_us);
+	print_sched_evidence(out, f->kind);
 	fputs("},\"fix\":", out);
 
 	if (f->kind == DIAG_CPU_CONTENTION &&

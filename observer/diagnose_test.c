@@ -6,6 +6,7 @@
 #include "test_check.h"
 
 static char out[8192];
+static char before_sched[sizeof(out)];
 
 /* Runs diagnose_finish() into `out`; returns the number of findings. */
 static int finish(void)
@@ -64,6 +65,7 @@ int main(void)
 	CHECK(strstr(out, "\"fix\":\"taskset -a -cp 0-2,4-7 5121\""));
 	CHECK(strstr(out, "\"before\":940.000,\"after\":null"));
 	CHECK(strstr(out, "\"confidence\":\"estimate\"}\n"));
+	strcpy(before_sched, out);
 
 	/* DI3: the A2 breakdown is carried, but changes no finding (yet). */
 	{
@@ -116,11 +118,60 @@ int main(void)
 	CHECK(strstr(out, "\"pids\":[5121]}"));
 	CHECK(strstr(out, "\"pids\":[5122]}"));
 
+	/* No --sched totals: no evidence.sched (the noisy-neighbour run above). */
+	CHECK(!strstr(before_sched, "\"sched\""));
+
+	/* DI8: --sched totals back the contention finding. */
+	{
+		struct diag_sched_totals s = {
+			.cpu_time_ms = 490,
+			.wall_ms = 10000,
+			.voluntary = 198,
+			.involuntary = 2,
+			.migrations = 0,
+		};
+
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice", "max 100000", "0-7");
+		diagnose_set_sched_totals(&s);
+		add(100, 940, 855, 855, 855, 5121, "sh");
+		CHECK(finish() == 1);
+		CHECK(strstr(out, "\"culprit_ran_us\":85500.000,\"sched\":{"
+				  "\"cpu_percent\":4.9,\"voluntary\":198,"
+				  "\"involuntary\":2,\"migrations\":0}},"
+				  "\"fix\":"));
+		CHECK(!strstr(out, "quota_pct"));
+
+		/* No Sample yet (wall 0): cpu_percent unknown. */
+		s.wall_ms = 0;
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice", "max 100000", "0-7");
+		diagnose_set_sched_totals(&s);
+		add(100, 940, 855, 855, 855, 5121, "sh");
+		CHECK(finish() == 1);
+		CHECK(strstr(out, "\"sched\":{\"cpu_percent\":null,"));
+	}
+
 	/* Waits mostly unattributed and a cpu.max quota -> throttling. */
-	diagnose_start(4242);
-	diagnose_set_system("/user.slice/run-1.scope", "1000 100000", "0-7");
+	{
+		struct diag_sched_totals s = {
+			.cpu_time_ms = 100,
+			.wall_ms = 10000,
+			.voluntary = 40,
+			.involuntary = 0,
+			.migrations = 0,
+		};
+
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice/run-1.scope", "1000 100000",
+				    "0-7");
+		diagnose_set_sched_totals(&s);
+	}
 	add(100, 120000, 119000, 20000, 10000, 777, "claude");
 	CHECK(finish() == 1);
+	CHECK(strstr(out, "\"sched\":{\"cpu_percent\":1.0,\"voluntary\":40,"
+			  "\"involuntary\":0,\"migrations\":0,"
+			  "\"quota_pct\":1.0}"));
 	CHECK(strstr(out, "\"finding\":\"cpu_quota_throttling\""));
 	CHECK(strstr(out, "\"culprit\":null"));
 	CHECK(strstr(out, "\"cpu_max\":\"1000 100000\""));
