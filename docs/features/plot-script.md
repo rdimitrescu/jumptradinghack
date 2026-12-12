@@ -47,21 +47,32 @@ hold the same file names.
 - **Edge cases in the real data:** single-Sample runs (all of market-data) are drawn
   with markers, so they still show a point. All-zero runs (cpu-intensive/shm) use
   linear axes, so they do not hit log-of-zero.
-- **A1/A2 plots: checked only on a synthetic fixture.** No real A1/A2 capture
-  exists in the repo, and the observer could not run as root in this worktree:
-  `sudo -n` is refused here because the temporary sudoers rule covers another
-  worktree's Bazel output path. The fixture used the line formats from
-  [message-latency.md](message-latency.md) and [latency-breakdown.md](latency-breakdown.md).
-  It covered events with an A2 breakdown plus Samples with `message_latency_hist`,
-  events without A2 keys or a histogram (fallback binning, no breakdown PNG), and
-  Samples with only `breakdown_avg_us`. It also included an unknown event type and
-  a truncated last line. All produced the expected PNGs. The fixture was not
-  committed, and no plot from it is shown here. To get real latency plots, run
-  the observer with A1/A2 switched on (they are opt-in since #47, see
-  [cli.md](cli.md)), e.g. `sudo -n observer --breakdown -- md-unix-consumer > run.json`
-  with the producer running, then `tools/plot.py run.json`.
+- **A1/A2 plots: checked on real captures.** A1/A2 are opt-in since #47 (see
+  [cli.md](cli.md)), so I ran the observer with `--breakdown` in launch mode,
+  with the producer started first (like `run.sh`):
+  `sudo -n observer --breakdown -- md-unix-consumer > run.json`, then
+  `tools/plot.py run.json`. This was on a VMware VM (20 vCPUs, kernel
+  7.0.0-1007-vmware), with two runs:
 
-## Example output (real data from `results/`)
+  | Run | Messages | Latency p50 / max | Average breakdown |
+  | --- | -------- | ----------------- | ----------------- |
+  | market-data/unix consumer | 100 | 35.4 µs / 58.1 µs | queued 33.4 µs (98%), kernel 0.6 µs, wait_cpu 0.0 µs |
+  | io-intensive/net consumer | 9,998 | 10.5 s / 20.4 s | queued 10.4 s (≈100%), wait_cpu 140 µs, kernel 3.7 µs |
+
+  - In both runs, `queued + wait_cpu + kernel == latency` for every message
+    (0 mismatches). The p50, p99 and max in the plot titles match the Sample's
+    `message_latency_us`, and the histogram's bars add up to the message count.
+  - Fixed after the first real run:
+    - Long latencies now print in ms or s instead of `20,438,389.1 µs` and a `1e7`
+      axis offset.
+    - The per-message panel says how many messages carry
+      `wait_cpu_lower_bound` (9,974 of 9,998 in io-intensive). For those messages,
+      `wait_cpu` is only a lower bound.
+  - Earlier, a synthetic fixture also tested the fallbacks: events without a
+    histogram, Samples with only `breakdown_avg_us`, unknown event types, and a
+    truncated last line.
+
+## Example output (real data)
 
 io-intensive/unix consumer: the `<10ms` bucket (8,638 of 30,043 syscalls) is the
 `fsync` after every message. The disk dominates, not the IPC.
@@ -78,6 +89,13 @@ for most of the run, while the consumer computes.
 
 ![cpu-intensive unix consumer syscalls per second](img/plot-cpu-unix-consumer-syscalls-per-sec.png)
 
+market-data/unix consumer with `--breakdown`: latency grows from 6 µs to 58 µs
+over 100 messages and is almost all `queued`. The producer gets ahead and each
+packet waits in the socket while the consumer handles earlier ones. The consumer
+never waits for a CPU (`wait_cpu` ≈ 0), and the kernel path costs under 1 µs.
+
+![market-data unix consumer latency breakdown](img/plot-md-unix-consumer-latency-breakdown.png)
+
 ## What it shows
 
 - The syscall histogram shows *how long* syscalls take, which is where the
@@ -90,3 +108,7 @@ for most of the run, while the consumer computes.
   and 8 in the last one, at exit). This is why the
   per-message latency plots (A1/A2) exist: they show queueing and CPU wait that
   a syscall histogram cannot see.
+- The latency breakdown shows *where* each message's latency went. In both real
+  runs it is queueing in the socket, not CPU wait or the kernel path. The fix is on
+  the consumer side (process faster or batch reads), not in scheduling or the network
+  stack.

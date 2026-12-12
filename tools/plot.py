@@ -41,6 +41,20 @@ PARTS = [("queued", "#4C78A8"), ("wait_cpu", "#F58518"), ("kernel", "#54A24B")]
 DPI = 100
 
 
+def unit_for(us):
+    """(divisor, unit) so that a µs value reads naturally: µs, ms or s."""
+    if us >= 1e6:
+        return 1e6, "s"
+    if us >= 1e3:
+        return 1e3, "ms"
+    return 1.0, "µs"
+
+
+def fmt_us(us):
+    div, unit = unit_for(us)
+    return f"{us / div:,.1f} {unit}"
+
+
 def load_run(path):
     """Return (samples, events) from one JSON-lines file.
 
@@ -155,7 +169,7 @@ def plot_latency_hist(run, samples, events, out):
         lat = sorted(e["latency_us"] for e in msgs)
         p50 = lat[len(lat) // 2]
         p99 = lat[min(len(lat) - 1, int(len(lat) * 0.99))]
-        title += f"\np50 {p50:,.1f} µs, p99 {p99:,.1f} µs, max {lat[-1]:,.1f} µs"
+        title += f"\np50 {fmt_us(p50)}, p99 {fmt_us(p99)}, max {fmt_us(lat[-1])}"
     ax.set_title(title)
     ax.set_xlabel("producer → consumer latency (µs, log2 buckets)")
     return save(fig, os.path.join(out, "latency_hist.png"))
@@ -197,13 +211,14 @@ def plot_breakdown(run, samples, events, out):
     ax = axes[0][0]
     left = 0.0
     total = sum(avg.values())
+    div, unit = unit_for(total)
     for p, color in PARTS:
         v = avg[p]
-        ax.barh([0], [v], left=left, color=color, height=0.5,
-                label=f"{p} {v:,.1f} µs ({100 * v / total:.0f}%)" if total else p)
-        left += v
+        ax.barh([0], [v / div], left=left, color=color, height=0.5,
+                label=f"{p} {fmt_us(v)} ({100 * v / total:.0f}%)" if total else p)
+        left += v / div
     ax.set_yticks([])
-    ax.set_xlabel("µs (average per message)")
+    ax.set_xlabel(f"{unit} (average per message)")
     ax.set_title(f"average breakdown over {n:,} messages")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.25), ncol=1, frameon=False)
 
@@ -211,11 +226,18 @@ def plot_breakdown(run, samples, events, out):
     if with_parts:
         ax = axes[0][1]
         xs = list(range(len(with_parts)))
-        ax.stackplot(xs, *[[e[f"{p}_us"] for e in with_parts] for p, _ in PARTS],
+        div, unit = unit_for(max(e["latency_us"] for e in with_parts))
+        ax.stackplot(xs, *[[e[f"{p}_us"] / div for e in with_parts] for p, _ in PARTS],
                      colors=[c for _, c in PARTS], labels=[p for p, _ in PARTS])
         ax.set_xlabel("message (arrival order)")
-        ax.set_ylabel("latency µs")
-        ax.set_title("per-message breakdown")
+        ax.set_ylabel(f"latency ({unit})")
+        title = "per-message breakdown"
+        # A2 marks messages older than its runnable history: wait_cpu is then
+        # only a lower bound (and queued absorbs the rest).
+        lb = sum(1 for e in with_parts if e.get("wait_cpu_lower_bound"))
+        if lb:
+            title += f"\n{lb:,} of {len(with_parts):,} with wait_cpu as a lower bound"
+        ax.set_title(title)
         ax.set_ylim(bottom=0)
         ax.grid(alpha=0.3)
 
