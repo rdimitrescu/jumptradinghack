@@ -8,10 +8,12 @@
 # producer started first, like `./run.sh market-data unix consumer`, and checks:
 #   - the observer exits 0
 #   - it prints at least one line on stdout
-#   - every line is a JSON object with the required keys: timestamp, pid,
+#   - every line is a JSON object
+#   - every Sample line (a line without an "event" key; A1 adds per-message
+#     {"event":"message",...} lines) has the required keys: timestamp, pid,
 #     syscall_count, syscall_errors, unmatched_exits, start_failures (ints)
 #     and syscall_duration_histogram (a list of 5 ints)
-#   - the total syscall_count over all lines is > 0
+#   - there is at least one Sample, and total syscall_count over them is > 0
 #
 # Root: as root the observer runs directly; otherwise through `sudo -n`
 # (never prompts; GitHub runners have passwordless sudo, locally the
@@ -99,7 +101,7 @@ lines = open(sys.argv[1]).read().splitlines()
 if not lines:
     sys.exit("no JSON line on stdout")
 
-total = 0
+total = samples = events = 0
 for n, line in enumerate(lines, 1):
     try:
         s = json.loads(line)
@@ -107,6 +109,10 @@ for n, line in enumerate(lines, 1):
         sys.exit(f"line {n} is not valid JSON ({e}): {line!r}")
     if not isinstance(s, dict):
         sys.exit(f"line {n} is not a JSON object: {line!r}")
+    if "event" in s:
+        events += 1
+        continue
+    samples += 1
     for k in INT_KEYS:
         if k not in s:
             sys.exit(f"line {n} lacks key {k!r}: {line!r}")
@@ -117,9 +123,11 @@ for n, line in enumerate(lines, 1):
         sys.exit(f"line {n}: {HIST} is not a list of 5 ints: {line!r}")
     total += s["syscall_count"]
 
+if not samples:
+    sys.exit(f"no Sample line ({events} event line(s) only)")
 if total <= 0:
     sys.exit(f"total syscall_count is {total}, expected > 0")
-print(f"{len(lines)} sample(s), total syscall_count = {total}")
+print(f"{samples} sample(s), {events} event line(s), total syscall_count = {total}")
 EOF
 
 echo "SMOKE TEST PASSED"

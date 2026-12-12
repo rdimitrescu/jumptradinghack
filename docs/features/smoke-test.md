@@ -19,10 +19,13 @@ docs/scripts/smoke-test.sh
 4. Checks:
    - the observer exits 0;
    - stdout has at least one line;
-   - every line is a JSON object with integer `timestamp`, `pid`,
-     `syscall_count`, `syscall_errors`, `unmatched_exits`, `start_failures`
-     and `syscall_duration_histogram` as a list of 5 integers;
-   - the total `syscall_count` over all lines is > 0.
+   - every line is a JSON object;
+   - every **Sample** line has integer `timestamp`, `pid`, `syscall_count`,
+     `syscall_errors`, `unmatched_exits`, `start_failures` and
+     `syscall_duration_histogram` as a list of 5 integers. Lines with an
+     `"event"` key are per-message events added by A1
+     ([message-latency.md](message-latency.md)); they only have to be valid JSON;
+   - there is at least one Sample and the total `syscall_count` is > 0.
 
 It prints the observer's stderr and stdout, then `SMOKE TEST PASSED`, or
 `SMOKE TEST FAILED: <reason>` and exits 1.
@@ -50,7 +53,7 @@ the root part was verified on the CI runner instead.
 ## How it was checked
 
 - CI run on the GitHub runner (kernel 7.0.0-1020-azure): exit 0, 1 Sample,
-  139 syscalls.
+  139 syscalls (and, since A1, 100 message events).
 - The JSON checker was run against a real file (`results-alex/cpu-intensive-net-consumer.json`:
   15 Samples, accepted) and against bad inputs, all rejected: empty output,
   `syscall_count` 0, a histogram of 4 buckets.
@@ -58,6 +61,10 @@ the root part was verified on the CI runner instead.
 - A first CI run printed `SMOKE TEST PASSED` but exited 1: the `EXIT` trap's
   `kill`/`wait` on the already finished producer overrode the status. The trap
   now keeps the script's own status.
+- After A1 landed, stdout also carries `{"event":"message",...}` lines; the
+  first version required the Sample keys on every line and failed on them. The
+  check now tells events from Samples. The real CI output (1 Sample + 100
+  events) is accepted, an events-only output is rejected.
 
 ## Output (CI)
 
@@ -68,9 +75,11 @@ the root part was verified on the CI runner instead.
    Watching PID 3404; Ctrl-C to stop.
    PID 3404 exited.
 -- observer stdout:
-   {"timestamp":1797071927,"pid":3404,"syscall_count":139,"syscall_errors":2,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[136,2,1,0,0]}
+   {"event":"message","ts_ns":47654330522,"tid":3404,"cpu":0,"symbol":"IBM","price":222,"latency_us":15.448}
+   ... (100 event lines)
+   {"timestamp":1797072031,"pid":3404,"syscall_count":139,"syscall_errors":2,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[135,3,1,0,0],"messages":100,...}
 == check output
-1 sample(s), total syscall_count = 139
+1 sample(s), 100 event line(s), total syscall_count = 139
 SMOKE TEST PASSED
 ```
 
