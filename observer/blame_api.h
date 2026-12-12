@@ -24,5 +24,8 @@ void blame_consume(void);
 /* Append ,"messages":... keys to the current Sample line; reset the Interval. */
 void blame_print_keys(void);
 void blame_close(void);
+/* C (#11): the loaded BPF object (or NULL), and the last Interval's messages. */
+struct bpf_object *blame_object(void);
+unsigned long long blame_last_messages(void);
 
 #endif /* BLAME_API_H */

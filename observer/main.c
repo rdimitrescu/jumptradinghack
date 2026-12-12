@@ -19,6 +19,7 @@
 
 #include "blame_api.h"
 #include "cli.h"
+#include "cost.h"
 #include "observer.h"
 #include "observer.skel.h"
 #include "stats.h"
@@ -148,9 +149,17 @@ static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 
 static void print_sample(pid_t pid, const struct syscall_stats *s)
 {
+	unsigned long long syscalls = 0;
+	int b;
+
 	stats_print_json_keys(stdout, (long long)time(NULL), pid, s);
 	if (blame_on)
 		blame_print_keys(); /* A1/A2 keys, after the required ones */
+	if (opts.cost) {
+		for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+			syscalls += s->duration_hist[b];
+		cost_print_keys(syscalls, blame_last_messages()); /* C keys */
+	}
 	printf("}\n");
 	fflush(stdout);
 }
@@ -240,8 +249,8 @@ int main(int argc, char **argv)
 			strerror(errno));
 		return 1;
 	}
-	if (opts.cost || opts.diagnose || opts.rank)
-		info("Note: --cost, --diagnose and --rank are not built yet; "
+	if (opts.diagnose || opts.rank)
+		info("Note: --diagnose and --rank are not built yet; "
 		     "ignored\n");
 	if (opts.culprit)
 		info("Note: --culprit is not built yet; showing the "
@@ -307,6 +316,14 @@ int main(int argc, char **argv)
 			fprintf(stderr, "Per-message latency unavailable; "
 					"continuing with syscall stats only\n");
 	}
+	/* C (#11): the observer's own cost, behind --cost. */
+	if (opts.cost) {
+		if (cost_open())
+			fprintf(stderr, "BPF run-time stats unavailable; "
+					"continuing without --cost\n");
+		cost_add_object(skel->obj);
+		cost_add_object(blame_object());
+	}
 	/* run.sh waits for this line, so it is printed even with -q. */
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 	if (opts.duration_ms)
@@ -348,6 +365,7 @@ out:
 			kill(child, SIGTERM);
 		waitpid(child, NULL, 0);
 	}
+	cost_close();
 	blame_close();
 	observer_bpf__destroy(skel);
 	free(percpu);

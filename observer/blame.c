@@ -21,6 +21,7 @@ static struct blame_cfg cfg;
 static struct ring_buffer *rb;
 static int ncpus;
 static __u64 prev_counters[BLAME_NR_COUNTERS];
+static __u64 last_messages; /* C (#11) */
 
 /* Latencies of the current Interval, for exact percentiles. */
 static __u64 *lat;
@@ -175,6 +176,7 @@ void blame_print_keys(void)
 		prev_counters[k] = cur[k];
 	}
 
+	last_messages = delta[BLAME_MESSAGES];
 	qsort(lat, lat_len, sizeof(*lat), cmp_u64);
 	printf(",\"messages\":%llu,\"undecoded_reads\":%llu"
 	       ",\"bad_packets\":%llu,\"ringbuf_drops\":%llu",
@@ -216,4 +218,14 @@ void blame_close(void)
 	free(lat);
 	lat = NULL;
 	lat_len = lat_cap = 0;
+}
+
+struct bpf_object *blame_object(void)
+{
+	return skel ? skel->obj : NULL;
+}
+
+unsigned long long blame_last_messages(void)
+{
+	return last_messages;
 }

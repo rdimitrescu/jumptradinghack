@@ -71,6 +71,8 @@ cc_binary(
         "blame.c",
         "blame.h",
         "blame_api.h",
+        "cost.c",
+        "cost.h",
         "main.c",
         "observer.h",
     ],
