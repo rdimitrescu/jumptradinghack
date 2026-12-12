@@ -107,6 +107,17 @@ def sparkline(values, width=40):
 
 
 def latency_panel(s):
+    if s.done and not s.messages:
+        d = s.last_sample or {}
+        hint = Text("no messages were received.\n\n", style="bold yellow")
+        if d.get("syscall_count", 0) < 20:
+            hint.append(f"the target made only {d.get('syscall_count', 0)} syscalls "
+                        f"({d.get('syscall_errors', 0)} errors): did the command start?\n"
+                        "check the path after --, e.g.\n"
+                        "  ../../bazel-bin/market-data/md-unix-consumer\n", style="yellow")
+        hint.append("is the producer running (started first, same directory)?\n"
+                    "is it a socket variant? shm messages have no syscall to read.", style="yellow")
+        return Panel(hint, title="latency", box=box.ROUNDED)
     lats = sorted(e["latency_us"] for e in s.window)
     t = Table.grid(padding=(0, 2))
     t.add_column(style="bold")
@@ -120,7 +131,10 @@ def latency_panel(s):
 
 
 def breakdown_panel(s):
-    if not s.window or "queued_us" not in s.window[-1]:
+    if not s.window:
+        msg = "no messages" if s.done else "waiting for messages…"
+        return Panel(Text(msg, style="dim"), title="where the time went")
+    if "queued_us" not in s.window[-1]:
         return Panel(Text("run µblame with --breakdown or --culprit", style="dim"), title="where the time went")
     n = len(s.window)
     avg = {k: sum(e.get(k + "_us", 0) for e in s.window) / n for k in COLORS}
@@ -154,7 +168,10 @@ def culprit_panel(s):
         if cov < 50:
             note.append("  → mostly not contention (quota throttling?)", style="yellow")
     if not s.culprits:
-        return Panel(Text("no CPU waits attributed (use --culprit)", style="dim"), title="culprits")
+        msg = "no CPU waits attributed"
+        if s.window and "culprit" not in s.window[-1] and "queued_us" not in s.window[-1]:
+            msg += " (use --culprit)"
+        return Panel(Text(msg, style="dim"), title="culprits")
     return Panel(Group(t, note), title="culprits (A3)", box=box.ROUNDED)
 
 

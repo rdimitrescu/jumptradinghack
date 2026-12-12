@@ -10,13 +10,14 @@ flag (a feature that is off loads no BPF program).
 
 ```console
 bazel build //...                       # binary: bazel-bin/observer/observer (alias //observer:ublame)
-O=bazel-bin/observer/observer
+O=$PWD/bazel-bin/observer/observer
+cd market-data/unix-sock                # workloads open ../updates.txt: run from the variant dir
+../../bazel-bin/market-data/md-unix-producer >/dev/null &   # the producer always starts first
 
-sudo $O 1234                            # assignment form: required syscall Sample every second
-sudo $O -- ./md-unix-consumer           # launch mode: observed from its first syscall
-sudo $O --latency --breakdown --slower-than 40us -- ./md-unix-consumer
-sudo $O --symbol AMZN -p 1234 | jq 'select(.event=="message")'
-sudo $O --tui -- ./md-unix-consumer        # live terminal view (demo)
+sudo $O --tui -- ../../bazel-bin/market-data/md-unix-consumer        # live terminal view
+sudo $O --latency --breakdown --slower-than 40us -- ../../bazel-bin/market-data/md-unix-consumer
+sudo $O -- ../../bazel-bin/market-data/md-unix-consumer              # required Sample only
+sudo $O 1234                            # assignment form: attach to a running PID
 sudo $O --help
 ```
 
