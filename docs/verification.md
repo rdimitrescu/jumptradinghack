@@ -1,6 +1,7 @@
 # Verification: observer vs. strace
 
-Status: **pending**, waiting for a root run of `docs/scripts/verify-strace.sh`.
+Status: **passed** (run on 2026-12-12). The BPF verifier accepted the
+programs, and the **Observer** counted every syscall strace counted.
 
 ## Method
 
@@ -28,5 +29,28 @@ Status: **pending**, waiting for a root run of `docs/scripts/verify-strace.sh`.
 
 | Tool | syscalls | unmatched exits | errors |
 | ---- | -------- | --------------- | ------ |
-| Observer | | | |
-| strace | | n/a | |
+| Observer | 30052 | 1 | 0 |
+| strace | 29776 | n/a | 0 |
+
+- The Observer counted 276 more syscalls than strace (+0.9 %). At about 2600
+  syscalls per second, that is roughly 0.1 s of activity: the gap between the
+  Observer attaching and strace attaching. This matches the expectation that
+  the Observer is never lower.
+- The single **Unmatched Exit** falls in the first **Sample**: the consumer
+  was already inside a syscall (most likely a blocking `recvfrom`) when the
+  Observer attached.
+- 12 **Samples**: 11 full **Intervals** plus the **Final Sample**, which is
+  smaller (1464 syscalls) because it covers only part of a second.
+- strace's breakdown (`fsync` 9903, `write` 9968, `recvfrom` 9903, `close` 2)
+  shows the io-intensive consumer does one `recvfrom` + `write` + `fsync` per
+  update. In the Observer's histogram about 700 calls per second (roughly 30 %)
+  sit in the `<10ms` bucket and most of the rest are `<10us`. The slow ones are
+  most likely the `fsync`s: the collected results show the same ~9000 slow
+  calls for the `shm`, `unix` and `net` consumers, and `fsync` is the only
+  once-per-update call they all share (see `REPORT.md`, Q3).
+  strace's `seconds` column is not comparable here: it is not wall-clock time.
+- Preflight check (`sleep 2`): 2 syscalls + 1 unmatched exit. The unmatched
+  exit is the sleep already in progress when the Observer attached; the 2
+  syscalls are `sleep`'s cleanup before `exit_group` (which never returns, so
+  it is not counted). The Observer stopped by itself when the **Target**
+  exited.
