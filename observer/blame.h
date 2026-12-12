@@ -19,7 +19,16 @@ struct msg_event {
 	__u32 cpu;
 	__u32 price;
 	char symbol[8];
+	/* A2 breakdown: queued + wait_cpu + kernel == latency */
+	__u64 queued_ns; /* in the socket while the consumer was busy (not in this read) */
+	__u64 wait_cpu_ns; /* consumer runnable but not running */
+	__u64 kernel_ns;   /* rest: delivery, wakeup and syscall path */
+	__u32 truncated;   /* runnable history shorter than the message's age */
+	__u32 pad;
 };
+
+/* Runnable intervals kept per consumer thread for the breakdown. */
+#define BLAME_RUNQ_HIST 64
 
 enum blame_counter {
 	BLAME_MESSAGES,	 /* packets decoded and sent to user space */

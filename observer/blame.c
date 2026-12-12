@@ -24,6 +24,8 @@ static __u64 prev_counters[BLAME_NR_COUNTERS];
 static __u64 *lat;
 static size_t lat_len, lat_cap;
 static __u64 lat_hist[LAT_BUCKETS];
+/* A2: per-Interval sums of the breakdown. */
+static __u64 sum_queued, sum_wait_cpu, sum_kernel, n_truncated;
 
 static int on_event(void *ctx, void *data, size_t size)
 {
@@ -50,10 +52,19 @@ static int on_event(void *ctx, void *data, size_t size)
 		b++;
 	lat_hist[b]++;
 
+	sum_queued += e->queued_ns;
+	sum_wait_cpu += e->wait_cpu_ns;
+	sum_kernel += e->kernel_ns;
+	n_truncated += e->truncated != 0;
+
 	printf("{\"event\":\"message\",\"ts_ns\":%llu,\"tid\":%u,\"cpu\":%u,"
-	       "\"symbol\":\"%s\",\"price\":%u,\"latency_us\":%.3f}\n",
+	       "\"symbol\":\"%s\",\"price\":%u,\"latency_us\":%.3f,"
+	       "\"queued_us\":%.3f,\"wait_cpu_us\":%.3f,\"kernel_us\":%.3f%s}"
+	       "\n",
 	       (unsigned long long)e->now_ns, e->tid, e->cpu, e->symbol,
-	       e->price, e->latency_ns / 1000.0);
+	       e->price, e->latency_ns / 1000.0, e->queued_ns / 1000.0,
+	       e->wait_cpu_ns / 1000.0, e->kernel_ns / 1000.0,
+	       e->truncated ? ",\"wait_cpu_lower_bound\":true" : "");
 	return 0;
 }
 
@@ -147,6 +158,17 @@ void blame_print_keys(void)
 	       ",\"p999\":%.3f,\"max\":%.3f}",
 	       pct_us(0.50), pct_us(0.99), pct_us(0.999),
 	       lat_len ? lat[lat_len - 1] / 1000.0 : 0.0);
+	if (lat_len)
+		printf(",\"breakdown_avg_us\":{\"queued\":%.3f,\"wait_cpu\":%."
+		       "3f"
+		       ",\"kernel\":%.3f},\"breakdown_truncated\":%llu",
+		       sum_queued / 1000.0 / lat_len,
+		       sum_wait_cpu / 1000.0 / lat_len,
+		       sum_kernel / 1000.0 / lat_len,
+		       (unsigned long long)n_truncated);
+	else
+		printf(",\"breakdown_avg_us\":{\"queued\":0,\"wait_cpu\":0"
+		       ",\"kernel\":0},\"breakdown_truncated\":0");
 	printf(",\"message_latency_hist\":[");
 	for (b = 0; b < LAT_BUCKETS; b++)
 		printf("%s%llu", b ? "," : "", (unsigned long long)lat_hist[b]);
@@ -154,6 +176,7 @@ void blame_print_keys(void)
 
 	lat_len = 0;
 	memset(lat_hist, 0, sizeof(lat_hist));
+	sum_queued = sum_wait_cpu = sum_kernel = n_truncated = 0;
 }
 
 void blame_close(void)
