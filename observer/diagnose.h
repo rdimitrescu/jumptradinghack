@@ -6,6 +6,9 @@
  *   cpu_contention        the consumer waited for its CPU behind a named task
  *   cpu_quota_throttling  it waited, but the CPU was mostly free: its cgroup's
  *                         cpu.max (CFS bandwidth) held it back
+ *   slow_consumer         the latency is queued behind a slow syscall the
+ *                         consumer makes per message (DI7 #55; needs the
+ *                         --per-syscall run totals below); fix is advice
  *
  * No libbpf and no BPF: the classifier is unit-tested (diagnose_test.c).
  */
@@ -35,6 +38,7 @@ struct diag_msg {
 enum diag_kind {
 	DIAG_CPU_CONTENTION,
 	DIAG_CPU_QUOTA_THROTTLING,
+	DIAG_SLOW_CONSUMER, /* DI7 (#55), printed by its own finder */
 };
 
 /* A finding, before it is printed. */
@@ -73,7 +77,7 @@ int diagnose_finish(FILE *out);
 /*
  * DI6 (#54): run totals of --sched (I05/I06) and --per-syscall (I01), since
  * attach up to the last Sample. main.c sets them before diagnose_finish();
- * D only stores them for now (evidence for DI7 #55, DI8 #56).
+ * slow_consumer (DI7 #55) reads the syscall totals; DI8 (#56) the rest.
  */
 #define DIAG_HIST_BUCKETS 5 /* the required histogram's buckets */
 

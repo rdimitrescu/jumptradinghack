@@ -190,5 +190,84 @@ int main(void)
 	add(100, 94000, 470, 470, 470, 99, "kworker");
 	CHECK(finish() == 0);
 
+	/* DI7: queued behind fsync, 1 per message (io-intensive, live). */
+	{
+		const struct diag_syscall_totals io[] = {
+			{"write", 1, 10066, 0, {7808, 2258, 0, 0, 0}},
+			{"recvfrom", 45, 10001, 0, {6396, 3605, 0, 0, 0}},
+			{"fsync", 74, 10001, 0, {0, 0, 700, 9196, 105}},
+			{"poll", 7, 10000, 0, {0, 0, 0, 0, 10000}},
+		};
+		const struct diag_sched_totals io_sched = {402.1, 15206.5,
+							   20168, 15, 1};
+		const struct diag_syscall_totals md[] = {
+			{"recvfrom", 45, 101, 0, {100, 1, 0, 0, 0}},
+			{"mmap", 9, 17, 0, {16, 1, 0, 0, 0}},
+		};
+		struct diag_msg m = {
+			.latency_us = 186900,
+			.queued_us = 186780,
+			.wait_cpu_us = 0.1,
+			.kernel_us = 5,
+		};
+		int i;
+
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice", "max 100000", "0-7");
+		CHECK(diagnose_set_syscall_totals(io, 4) == 0);
+		diagnose_set_sched_totals(&io_sched);
+		for (i = 0; i < 10000; i++)
+			diagnose_add(&m);
+		CHECK(finish() == 1);
+		CHECK(strstr(
+			out,
+			"\"voluntary\":20168,\"involuntary\":15,"
+			"\"migrations\":1,\"voluntary_per_message\":2.02}"));
+		CHECK(strstr(out,
+			     "\"finding\":\"slow_consumer\",\"target_pid\":"
+			     "4242,\"cpu\":null,\"culprit\":null"));
+		CHECK(strstr(out,
+			     "\"syscall\":{\"name\":\"fsync\","
+			     "\"per_message\":1.00,\"slow_calls\":10001}"));
+		CHECK(strstr(out, "\"queued_share_pct\":99.9"));
+		CHECK(strstr(out, "\"slow_us_per_message_min\":1031.600"));
+		CHECK(strstr(out,
+			     "\"fix\":\"consumer spends ~1.0 ms per message "
+			     "in fsync; batch or move it off the message "
+			     "path\""));
+		CHECK(!strstr(out, "taskset"));
+		CHECK(strstr(out,
+			     "\"after\":null},\"confidence\":\"estimate\"}\n"));
+
+		/* Same messages, no --per-syscall totals: no finding. */
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice", "max 100000", "0-7");
+		for (i = 0; i < 10000; i++)
+			diagnose_add(&m);
+		CHECK(finish() == 0);
+
+		/* market-data: 97 % queued, but recvfrom is fast. */
+		m.latency_us = 41.1;
+		m.queued_us = 40.0;
+		m.kernel_us = 1.1;
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice", "max 100000", "0-7");
+		CHECK(diagnose_set_syscall_totals(md, 2) == 0);
+		for (i = 0; i < 100; i++)
+			diagnose_add(&m);
+		CHECK(finish() == 0);
+		CHECK(out[0] == 0);
+
+		/* fsync is slow but little is queued: not a slow consumer. */
+		m.latency_us = 100;
+		m.queued_us = 10;
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice", "max 100000", "0-7");
+		CHECK(diagnose_set_syscall_totals(io, 4) == 0);
+		for (i = 0; i < 10000; i++)
+			diagnose_add(&m);
+		CHECK(finish() == 0);
+	}
+
 	return TEST_RESULT("diagnose_test");
 }

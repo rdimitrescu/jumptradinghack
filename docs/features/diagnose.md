@@ -34,19 +34,19 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | Key | Meaning |
 | --- | ------- |
 | `event` | Always `"finding"`. It is an event line like `"message"` and `"fix_ranking"`. |
-| `finding` | `cpu_contention` or `cpu_quota_throttling` (below). |
+| `finding` | `cpu_contention`, `cpu_quota_throttling` or `slow_consumer` (below). |
 | `target_pid` | The observed process. |
-| `cpu` | The CPU the consumer waited on. For contention it is where most of the culprit's messages waited. For a quota it is the CPU most delayed messages ran on. |
-| `culprit` | `{"comm","pid","pids"}` of the task to move (pid = tgid). Culprits are grouped by `comm` (DI1, #49): `pids` lists every pid seen with that comm (at most 16), `pid` is the first one, kept for older readers. `null` for a quota: no task is to blame. |
+| `cpu` | The CPU the consumer waited on. For contention it is where most of the culprit's messages waited. For a quota it is the CPU most delayed messages ran on. `null` for `slow_consumer`: it is not a CPU cause. |
+| `culprit` | `{"comm","pid","pids"}` of the task to move (pid = tgid). Culprits are grouped by `comm` (DI1, #49): `pids` lists every pid seen with that comm (at most 16), `pid` is the first one, kept for older readers. `null` for a quota or a slow consumer: no other task is to blame. |
 | `cgroup` | Quota only: `{"path","cpu_max"}`, the cgroup v2 that holds the quota and its `cpu.max`. |
 | `evidence.messages` | Messages in the run. |
-| `evidence.messages_affected` | Contention: messages where a pid of this comm was the top culprit. Quota: messages with `wait_cpu` ≥ 20 µs. |
-| `evidence.avg_wait_cpu_us` | Average `wait_cpu` over the affected messages. |
-| `evidence.wait_cpu_share_pct` | Σ `wait_cpu` / Σ latency over the run. |
-| `evidence.culprit_attributed_pct` | Σ `culprits_ran_us` / Σ `wait_cpu`: how much of the waiting A3 put a name on. |
+| `evidence.messages_affected` | Contention: messages where a pid of this comm was the top culprit. Quota: messages with `wait_cpu` ≥ 20 µs. CPU findings only. |
+| `evidence.avg_wait_cpu_us` | Average `wait_cpu` over the affected messages. CPU findings only. |
+| `evidence.wait_cpu_share_pct` | Σ `wait_cpu` / Σ latency over the run. CPU findings only. |
+| `evidence.culprit_attributed_pct` | Σ `culprits_ran_us` / Σ `wait_cpu`: how much of the waiting A3 put a name on. CPU findings only. |
 | `evidence.culprit_ran_us` | Contention only: the culprit group's run time on the CPU while the consumer waited. |
-| `evidence.sched` | Only when `--sched` ran (always with `--diagnose`): the run totals (DI6) as raw counters, `{"cpu_percent","voluntary","involuntary","migrations"}`. `cpu_percent` = CPU time / wall time from attach to the last Sample. Quota findings add `quota_pct` = `cpu.max` quota / period, in the same unit (% of one CPU). See [Scheduler evidence](#scheduler-evidence-di8-56). |
-| `fix` | A command a person can run. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads), one per pid of the group, joined with `; ` (`taskset -a -cp 0-2,4-19 5121; taskset -a -cp 0-2,4-19 5122`). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
+| `evidence.sched` | Only when `--sched` ran (always with `--diagnose`): the run totals (DI6) as raw counters, `{"cpu_percent","voluntary","involuntary","migrations"}`. `cpu_percent` = CPU time / wall time from attach to the last Sample. Quota findings add `quota_pct` = `cpu.max` quota / period, in the same unit (% of one CPU). `slow_consumer` adds `voluntary_per_message` = voluntary / messages. See [Scheduler evidence](#scheduler-evidence-di8-56). |
+| `fix` | A command a person can run, except for `slow_consumer`: there it is advice text for a code change, never a command, and G (`tools/agent_loop.py`) refuses it. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads), one per pid of the group, joined with `; ` (`taskset -a -cp 0-2,4-19 5121; taskset -a -cp 0-2,4-19 5122`). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
 | `expected_p99_us.before` | p99 latency of the run (same rank as the Sample's `p99`). |
 | `expected_p99_us.after` | p99 without the culprit, from B (`rank_best_p99_after_us()`, `observer/rank.h`). Only the top `cpu_contention` finding gets it, since B's number belongs to its best-ranked culprit. It is `null` for other findings and for a quota: B models removing a task, not lifting a quota. |
 | `confidence` | Always `"estimate"`. Nothing is applied automatically; G re-runs the observer to check the fix. |
@@ -87,14 +87,94 @@ mislead. The coverage tells the two causes apart. The cgroup is read at the firs
 message, not at attach, because in launch mode `systemd-run` moves the target into
 its scope only after exec.
 
+## slow_consumer: queued behind a slow syscall (DI7, #55)
+
+A2's `queued` is the time a message sat in the socket while the consumer was
+still busy with earlier ones. When most of the latency is `queued`, the
+consumer is too slow for the message rate. If a syscall it makes for every
+message is slow, D names that syscall:
+
+```json
+{"event":"finding","finding":"slow_consumer","target_pid":632721,"cpu":null,"culprit":null,
+ "syscall":{"name":"fsync","per_message":1.00,"slow_calls":10001},
+ "evidence":{"messages":10000,"queued_share_pct":99.6,"avg_queued_us":196617.590,
+             "syscall_calls":10001,"slow_us_per_message_min":948.890,
+             "sched":{"cpu_percent":3.7,"voluntary":20129,"involuntary":8,"migrations":2,
+                      "voluntary_per_message":2.01}},
+ "fix":"consumer spends ~949 us per message in fsync; batch or move it off the message path",
+ "expected_p99_us":{"before":335895.737,"after":null},"confidence":"estimate"}
+```
+
+The rule (constants `DIAG_SLOW_*` in `observer/diagnose.c`) needs all of these:
+
+1. At least 5 messages, and Σ `queued` ≥ **50 %** of Σ latency over the run.
+2. The `--per-syscall` run totals (DI6) are there. A run without them (the
+   recorded files in `results/scenarios/`, or the C library alone) never gets
+   this finding.
+3. A syscall is called at least **0.5 times per message**, and more than half
+   of its calls are in the `<1ms` bucket or slower (`hist[2..4]`, calls of at
+   least 100 µs).
+   Waiting syscalls (`poll`, `select`, `epoll_wait`, `nanosleep`, ...) are
+   skipped: time in them means the consumer was idle, not slow.
+4. If several syscalls qualify, D names the one with the most slow time per
+   message. That time is counted from the histogram with each slow call at its
+   bucket's **lower edge** (100 µs, 1 ms, 10 ms). The histogram has no sums, so
+   `slow_us_per_message_min` and the "~X per message" in `fix` are a
+   **lower bound**.
+
+Keys: `syscall` `{name, per_message, slow_calls}` (`slow_calls`: calls in
+`hist[2..4]`), and `evidence.queued_share_pct`, `avg_queued_us`,
+`syscall_calls` and `slow_us_per_message_min`, plus DI8's `evidence.sched`
+with `voluntary_per_message` (voluntary switches / messages). In io-intensive
+that is 2.0: the consumer blocks about twice per message, once in `fsync`, and it
+is on a CPU only 3.7 % of the time. That is a consumer waiting on I/O, not on
+the CPU. `cpu` and `culprit` are `null`.
+`expected_p99_us.after` is `null`: there is no model for the gain of a code
+change. The rule runs whatever the CPU rules found, so a run can get both a
+CPU finding and this one.
+
+**The fix is advice, not a command.** The cure is a change to the consumer's
+code (batch the `fsync`, or move it to another thread). The agent loop
+(`tools/agent_loop.py`, G) prints the syscall and the advice. It then refuses
+with `refusing: slow_consumer's fix is advice for a code change in the
+consumer, not a command on the allowlist` and exits with 2, without applying
+anything.
+
+### How it was calibrated
+
+It was calibrated on live runs, not on `results/scenarios/`: the recorded files
+have no `per_syscall` key, so the rule cannot run on them. Each run used
+`--diagnose -i 1s`, with the consumer launched by the observer as
+`taskset -c 13 <consumer>` and the producer started first. Other agents' workloads ran
+on the machine at the same time. The workloads share
+`/tmp/producer_consumer.sock`, so the message counts (100 and 10,000) were checked
+to confirm each consumer read from its own producer.
+
+| Live run | msgs | queued / latency | per-message syscalls (run totals) | Finding |
+| --- | ---: | ---: | --- | --- |
+| baseline market-data/unix (×3) | 100 | 97-98 % | `recvfrom` 1.01 / msg, hist `[100,1,0,0,0]` | **none** |
+| baseline io-intensive/unix (×2) | 10,000 | 99.6-99.7 % | `fsync` 1.00 / msg, hist `[0,0,700,9196,105]`; `write`, `recvfrom` all < 100 µs | **`slow_consumer`, `fsync`**, ≥ 925 / 949 µs / msg |
+| memory io-intensive/unix (`MemoryMax=6M`, as `scenarios/run.sh memory`) | 10,000 | 99.3 % | `fsync` 1.00 / msg | **`slow_consumer`, `fsync`**, ≥ 961 µs / msg |
+
+market-data is the case that matters for "no false blame". Its latency is almost
+all `queued` (the consumer starts after the producer has sent everything), but
+`recvfrom` takes under 100 µs, so nothing is slow and nothing is named. In
+io-intensive, the ~1 ms `fsync` per message is the consumer's whole budget (15.2 s of
+wall time for 10,000 messages), and the backlog grows to ~200 ms of queueing:
+the report's Q3 answer, stated by µblame itself.
+
+`diagnose_test` covers four cases: io-intensive's totals give one finding naming `fsync`
+and no `taskset`; the same messages without totals give nothing; market-data's
+totals give nothing; and a slow `fsync` with little queued gives nothing.
+
 ## What D receives per message (DI3, #51)
 
 `blame.c` hands D one `struct diag_msg` per message (`observer/diagnose.h`).
 Besides `latency_us`, `wait_cpu_us` and A3's culprit, it carries the rest of
 A2's breakdown: `queued_us`, `kernel_us`, and `truncated` (1 when A2 marked
-`wait_cpu` as a lower bound, `wait_cpu_lower_bound` on the event line). No rule
-reads them yet; they are there for the breakdown evidence (#52) and the
-slow-consumer finding (#55). Findings did not change: `diagnose_test` checks
+`wait_cpu` as a lower bound, `wait_cpu_lower_bound` on the event line). `queued_us` is
+read by the slow-consumer finding (#55, above); the rest are there for the
+breakdown evidence (#52). Adding them changed no CPU finding: `diagnose_test` checks
 that the noisy-neighbour case prints the same bytes with the breakdown filled,
 and a re-run of the three market-data scenarios with `--diagnose` (scratch
 output, concurrent with other runs on the machine) gave the recorded verdicts
@@ -159,8 +239,8 @@ count from attach up to the **last Sample**, so they equal the sum of the
 Interval keys (a Ctrl-C between Samples does not add a partial Interval).
 `main.c` hands them to D with `diagnose_set_sched_totals()` and
 `diagnose_set_syscall_totals()` just before `diagnose_finish()`. DI8 (#56)
-prints the `--sched` totals as `evidence.sched` (below); DI7 (#55) will use them
-for slow_consumer.
+prints the `--sched` totals as `evidence.sched` (below); `slow_consumer` (DI7,
+#55, above) reads the syscall totals and adds `voluntary_per_message`.
 
 Checked with a temporary stderr dump of the stored totals (removed before the
 commit) against the Samples of the same run. Producer and consumer were pinned
@@ -269,6 +349,11 @@ still to be done once stress-ng is installed (#49 stays open for it).
 
 ## What it shows
 
+- **It names the slow syscall by itself (DI7).** In io-intensive, µblame now
+  states the report's Q3 answer: 99.6 % of the latency is queued because the
+  consumer `fsync`s once per message, at least ~0.95 ms each. market-data's
+  queue, with only fast `recvfrom` calls, is left alone. The cure is a code
+  change, so the fix is advice and the agent refuses to run it.
 - **One line per cause, with its proof.** The noisy-neighbour run produces a
   single finding. It names the exact pid that was started as the neighbour and
   includes a command that moves it. A clean run produces nothing.
@@ -285,8 +370,10 @@ still to be done once stress-ng is installed (#49 stays open for it).
 
 - Findings are per run, not per Interval. A `-p` attach that runs for a long time
   reports at Ctrl-C. At most 4 M messages are kept; the rest are counted on stderr.
-- Only CPU causes (A2's `wait_cpu`) are diagnosed. `queued` (a slow consumer) and
-  `kernel` time have no finding yet.
+- CPU causes (A2's `wait_cpu`) and a slow consumer (`queued` behind a slow
+  syscall, DI7) are diagnosed. `kernel` time has no finding yet. A consumer
+  that is slow in plain CPU work (no slow syscall) gets no `slow_consumer`
+  finding.
 - A quota on a cgroup v1 hierarchy is not read (v2 only).
 - A culprit group lists at most 16 pids; more pids of one comm are summed but
   not named (nor moved by the fix). Grouping is by comm only, not by cgroup or

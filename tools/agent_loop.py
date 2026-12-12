@@ -148,6 +148,20 @@ def move_same_comm(sid, finding):
     return moved
 
 
+def refuse_advice(finding):
+    """DI7 (#55): slow_consumer's fix is advice for a code change, never run. True if refused."""
+    if finding.get("finding") != "slow_consumer":
+        return False
+    s, ev = finding.get("syscall") or {}, finding.get("evidence") or {}
+    say("µblame", f"▲ slow_consumer: {ev.get('queued_share_pct', 0):.0f}% of latency queued; "
+                  f"{s.get('name')} {s.get('per_message', 0):.2f}× per message, "
+                  f"{s.get('slow_calls', 0)} calls ≥ 100 µs", "36")
+    say("µblame", f"advice: {finding.get('fix')}", "36")
+    say("agent", "refusing: slow_consumer's fix is advice for a code change in the consumer, "
+                 "not a command on the allowlist; a person has to change the code", "33")
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--cpu", type=int, default=os.cpu_count() - 1)
@@ -176,6 +190,8 @@ def main():
             say("µblame", "no finding with a fix: nothing for the agent to do", "33")
             return 2
 
+        if refuse_advice(finding):
+            return 2
         exp = finding.get("expected_p99_us") or {}
         c = finding.get("culprit") or {}
         say("µblame", f"p99 {fmt_us(before)}  ▲ {finding['finding']}: "

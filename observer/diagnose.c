@@ -34,6 +34,10 @@
 #define DIAG_MAX_CULPRITS 256
 #define DIAG_MAX_CPUS 4096
 #define DIAG_MAX_PIDS 16 /* pids named per culprit comm; more are not moved */
+/* DI7 (#55) slow_consumer: queued share and per-syscall run totals (#54). */
+#define DIAG_SLOW_QUEUED_SHARE 0.5 /* sum(queued) / sum(latency) */
+#define DIAG_SLOW_PER_MSG 0.5	   /* calls of the syscall per message */
+#define DIAG_SLOW_BUCKET 2	   /* hist[2] = <1ms: calls of >= 100 us */
 
 static pid_t target;
 static struct diag_msg *msgs;
@@ -246,8 +250,8 @@ struct run_totals {
  * raw counters. Nothing when no totals were set (no --sched). Every kind gets
  * cpu_percent (CPU time / wall time since attach) and the three switch
  * counters; cpu_quota_throttling adds quota_pct (cpu.max quota / period).
- * slow_consumer (DI7, #55, not on main yet): add here
- *   ,"voluntary_per_message":voluntary / n_msgs
+ * slow_consumer (DI7, #55) adds voluntary_per_message (voluntary / messages):
+ * about 1 when the consumer blocks once per message (e.g. in fsync).
  */
 static void print_sched_evidence(FILE *out, enum diag_kind kind)
 {
@@ -267,6 +271,9 @@ static void print_sched_evidence(FILE *out, enum diag_kind kind)
 	if (kind == DIAG_CPU_QUOTA_THROTTLING &&
 	    sscanf(cg_cpu_max, "%lf %lf", &quota, &period) == 2 && period > 0)
 		fprintf(out, ",\"quota_pct\":%.1f", 100.0 * quota / period);
+	if (kind == DIAG_SLOW_CONSUMER && n_msgs)
+		fprintf(out, ",\"voluntary_per_message\":%.2f",
+			(double)s->voluntary / n_msgs);
 	fputc('}', out);
 }
 
@@ -483,6 +490,100 @@ static int find_quota(FILE *out, const struct run_totals *t)
 	return 1;
 }
 
+/*
+ * DI7 (#55): slow_consumer. Most of the latency is `queued` (the message sat
+ * in the socket while the consumer was busy with earlier ones) and a syscall
+ * the consumer makes at least DIAG_SLOW_PER_MSG times per message mostly
+ * takes >= 100 us (hist[2..4]). Needs the --per-syscall run totals (DI6), so
+ * a run without them never gets this finding. Waiting syscalls (poll, sleep)
+ * mean the consumer was idle, not slow, and are never named.
+ */
+static const double slow_edge_us[DIAG_HIST_BUCKETS] = {0, 0, 100, 1000, 10000};
+
+static bool is_wait_syscall(const char *name)
+{
+	static const char *const waits[] = {
+		"poll",		"ppoll",	 "select",
+		"pselect6",	"epoll_wait",	 "epoll_pwait",
+		"epoll_pwait2", "nanosleep",	 "clock_nanosleep",
+		"pause",	"rt_sigsuspend", "rt_sigtimedwait",
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(waits) / sizeof(waits[0]); i++)
+		if (!strcmp(name, waits[i]))
+			return true;
+	return false;
+}
+
+static int find_slow_consumer(FILE *out)
+{
+	const struct diag_syscall_totals *best = NULL;
+	double queued = 0, latency = 0, best_us = 0;
+	unsigned long long best_slow = 0;
+	size_t n_sys, i;
+	const struct diag_syscall_totals *sys = diagnose_syscall_totals(&n_sys);
+	int b;
+
+	if (n_msgs < DIAG_MIN_MESSAGES || !n_sys)
+		return 0;
+	for (i = 0; i < n_msgs; i++) {
+		queued += msgs[i].queued_us;
+		latency += msgs[i].latency_us;
+	}
+	if (!latency || queued < DIAG_SLOW_QUEUED_SHARE * latency)
+		return 0;
+
+	for (i = 0; i < n_sys; i++) {
+		unsigned long long slow = 0;
+		double us = 0;
+
+		if (!sys[i].name || is_wait_syscall(sys[i].name) ||
+		    sys[i].count < DIAG_SLOW_PER_MSG * n_msgs)
+			continue;
+		for (b = DIAG_SLOW_BUCKET; b < DIAG_HIST_BUCKETS; b++) {
+			slow += sys[i].hist[b];
+			us += sys[i].hist[b] * slow_edge_us[b];
+		}
+		us /= n_msgs; /* lower bound: each call at its bucket's edge */
+		if (2 * slow <= sys[i].count || us <= best_us)
+			continue;
+		best = &sys[i];
+		best_us = us;
+		best_slow = slow;
+	}
+	if (!best)
+		return 0;
+
+	fprintf(out,
+		"{\"event\":\"finding\",\"finding\":\"slow_consumer\","
+		"\"target_pid\":%d,\"cpu\":null,\"culprit\":null,"
+		"\"syscall\":{\"name\":",
+		target);
+	print_json_str(out, best->name, 64);
+	fprintf(out,
+		",\"per_message\":%.2f,\"slow_calls\":%llu},"
+		"\"evidence\":{\"messages\":%zu,\"queued_share_pct\":%.1f,"
+		"\"avg_queued_us\":%.3f,\"syscall_calls\":%llu,"
+		"\"slow_us_per_message_min\":%.3f",
+		(double)best->count / n_msgs, best_slow, n_msgs,
+		100.0 * queued / latency, queued / n_msgs, best->count,
+		best_us);
+	print_sched_evidence(out, DIAG_SLOW_CONSUMER); /* DI8 (#56) */
+	fputs("},\"fix\":", out);
+	/* Advice for a code change, not a command (G refuses to run it). */
+	if (best_us >= 1000)
+		fprintf(out, "\"consumer spends ~%.1f ms", best_us / 1000);
+	else
+		fprintf(out, "\"consumer spends ~%.0f us", best_us);
+	fprintf(out,
+		" per message in %s; batch or move it off the message path\","
+		"\"expected_p99_us\":{\"before\":%.3f,\"after\":null},"
+		"\"confidence\":\"estimate\"}\n",
+		best->name, p99_us());
+	return 1;
+}
+
 int diagnose_finish(FILE *out)
 {
 	struct run_totals t = {0};
@@ -510,6 +611,7 @@ int diagnose_finish(FILE *out)
 		found = find_contention(out, &t);
 	else
 		found = find_quota(out, &t);
+	found += find_slow_consumer(out); /* DI7 (#55), independent of CPU */
 	fflush(out);
 	return found;
 }
