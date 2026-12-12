@@ -325,6 +325,38 @@ write-up in [docs/features/](docs/features/).
   `cpu_quota_throttling` with `culprit: null` and the `cpu.max` fix, even though A3 still names
   whoever happened to run on the core.
 
+#### What `--diagnose` tells you now (diagnose-insights, DI1-DI11)
+
+One finding line answers, for each cause: **what** (`cpu_contention`, `cpu_quota_throttling`,
+or `slow_consumer` naming the syscall), **who** (the culprit grouped by command, with all its
+pids, or the cgroup), **where the tail went** (`breakdown_p99_us`: queued / wait_cpu / kernel of
+the slowest messages), **how much this fix buys** (`expected_p99_us.after` per finding,
+`explained_pct`, and `impact` graded high / medium / low, findings sorted by it), **what to run**
+(`fix`, or advice text for a code change that the agent loop refuses), **the scheduler's view**
+(`evidence.sched`) and **what µblame itself cost** (`evidence.observer`).
+
+- **Example line** (real run, two busy loops on the consumer's CPU 7, shortened):
+  ```json
+  {"event":"finding","finding":"cpu_contention","cpu":7,"culprit":{"comm":"sh","pid":788681,"pids":[788681]},
+   "evidence":{"messages_affected":100,"wait_cpu_share_pct":97.8,"culprit_attributed_pct":100.0,
+     "breakdown_p99_us":{"queued":8.9,"wait_cpu":3523.6,"kernel":5.9},"explained_pct":96.1,
+     "observer":{"ns_per_message":4525.0,"share_of_latency_pct":0.128},...},
+   "fix":"taskset -a -cp 0-6,8-19 788681","expected_p99_us":{"before":3537.598,"after":136.315},
+   "impact":{"gain_us":3401.3,"gain_pct":96.1,"grade":"high"},"confidence":"estimate"}
+  ```
+- **What it shows:** the slowest messages were 99.6 % waiting for a CPU, one command was on
+  that CPU for all of it, moving it should take the p99 from 3.54 ms to 136 µs, and the observer
+  cost 0.13 % of the latency it measured. On io-intensive the same flag says something else
+  entirely: 99.9 % of the latency is queued because the consumer `fsync`s once per message
+  (≥ 892 µs each), so the fix is a code change, not a `taskset`.
+- **Checked on 18 real runs** (CPU 7, concurrent with other workers' runs): clean market-data 3 of
+  3 silent; neighbour 3 of 3 `cpu_contention` (`high`, 67-96 %); 1 % quota 3 of 5 throttled, each
+  `cpu_quota_throttling`, the other 2 rightly silent; quota + neighbour: throttled runs get the
+  quota finding alone (A3 covers 88-94 % of the wait with the busy loops, so the name alone would
+  have blamed them), unthrottled runs get `cpu_contention`; io-intensive and its memory-limited
+  run get `slow_consumer` (`fsync`) and no CPU finding. Table in
+  [diagnose.md](docs/features/diagnose.md#calibration-rerun-on-real-runs-di11-59).
+
 ### 5.6 C: own cost (`--cost`), [own-cost.md](docs/features/own-cost.md)
 
 - **What:** `bpf_enable_stats(BPF_STATS_RUN_TIME)`. Every Sample gets `bpf_run_time_ns`,
@@ -490,11 +522,16 @@ write-up in [docs/features/](docs/features/).
   names the CPU the consumer finally ran on, and IRQ/softirq time is charged to the interrupted task.
 - **Culprit names mislead under a CPU quota:** A3 always finds someone on the core. That is why D
   decides on coverage (≥ 50 %) and the cgroup's `cpu.max`, not on the name.
-- **B's estimate is conservative and per pid:** it removes only direct `wait_cpu`, not the
-  queueing it caused, and one process at a time. With `stress-ng --cpu 2` (two workers) the real
-  gain is larger (G: 961 µs estimated against 431 µs measured).
-- **D gap (#12):** with both a 1 % quota and a neighbour on the core, culprits cover ~52 % and D
-  reports no finding. D only diagnoses CPU causes, reads cgroup v2 only, and reports per run.
+- **B's and D's estimates are conservative:** they remove only direct `wait_cpu`, not the
+  queueing it caused. Culprits are grouped by command since DI1 (#49), so `stress-ng --cpu 2`'s two
+  workers are removed together; the G runs above (961 µs estimated against 431 µs measured) were
+  made before that, when one worker at a time was removed.
+- **D with a quota and a neighbour at once (DI9, #57):** on real runs the busy loops fill the
+  throttled time, so culprits cover ~90 % of the wait; D now tells throttling apart by the length
+  of each wait (half of period − quota) and reports the quota. A real run never produced both
+  findings together (only the unit test does), and `evidence.cpu_stat` was never seen on a real
+  run: the `systemd-run --scope` is gone when the run ends. D reads cgroup v2 only, reports per
+  run, and has no finding for `kernel` time or for a consumer slow in plain CPU work.
 - **Own cost is machine-wide:** the tracepoints fire for every process and filter by tgid inside
   BPF. Filtering earlier would make it cheaper.
 - **HPET clocksource on the bare-metal machine:** `clock_gettime` is a real syscall there

@@ -7,15 +7,23 @@ answers in one line what was wrong, with the evidence, a fix and the expected ga
 The same JSON line format serves people, CI and agents (G):
 
 ```json
-{"event":"finding","finding":"cpu_contention","target_pid":386699,"cpu":3,
- "culprit":{"comm":"sh","pid":386691,"pids":[386691]},
- "evidence":{"messages":100,"messages_affected":100,"avg_wait_cpu_us":186.557,
-             "wait_cpu_share_pct":68.9,"culprit_attributed_pct":100.0,
-             "culprit_ran_us":18655.716},
- "fix":"taskset -a -cp 0-2,4-19 386691",
- "expected_p99_us":{"before":297.165,"after":145.035},
- "confidence":"estimate"}
+{"event":"finding","finding":"cpu_contention","target_pid":788689,"cpu":7,
+ "culprit":{"comm":"sh","pid":788681,"pids":[788681]},
+ "evidence":{"messages":100,"messages_affected":100,"avg_wait_cpu_us":3445.288,
+             "wait_cpu_share_pct":97.8,"culprit_attributed_pct":100.0,"wait_share_pct":100.0,
+             "culprit_ran_us":344528.789,
+             "sched":{"cpu_percent":11.7,"voluntary":2,"involuntary":2,"migrations":2},
+             "breakdown_p99_us":{"queued":8.9,"wait_cpu":3523.6,"kernel":5.9},"explained_pct":96.1,
+             "observer":{"ns_per_message":4525.0,"share_of_latency_pct":0.128}},
+ "fix":"taskset -a -cp 0-6,8-19 788681",
+ "expected_p99_us":{"before":3537.598,"after":136.315},
+ "impact":{"gain_us":3401.3,"gain_pct":96.1,"grade":"high"},"confidence":"estimate"}
 ```
+
+(A real run, DI11 #59: `CPU=7 FLAGS=--diagnose scenarios/run.sh neighbour`, two
+`sh` busy loops on CPU 7 with the consumer; line wrapped, keys in printed order.
+The keys are explained in [Schema](#schema); the sections below add them one
+feature at a time, so their older examples show fewer keys.)
 
 Turned on with **`--diagnose`**, which implies `--culprit` (A3), `--rank` (B),
 `--sched` (I05/I06) and `--per-syscall` (I01), so its Samples also carry those
@@ -37,6 +45,7 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | `event` | Always `"finding"`. It is an event line like `"message"` and `"fix_ranking"`. |
 | `finding` | `cpu_contention`, `cpu_quota_throttling` or `slow_consumer` (below). |
 | `target_pid` | The observed process. |
+| `syscall` | `slow_consumer` only: `{"name","per_message","slow_calls"}`, the syscall named, its calls per message and its calls of ≥ 100 µs (`hist[2..4]`). See [slow_consumer](#slow_consumer-queued-behind-a-slow-syscall-di7-55). |
 | `cpu` | The CPU the consumer waited on. For contention it is where most of the culprit's messages waited. For a quota it is the CPU most delayed messages ran on. `null` for `slow_consumer`: it is not a CPU cause. |
 | `culprit` | `{"comm","pid","pids"}` of the task to move (pid = tgid). Culprits are grouped by `comm` (DI1, #49): `pids` lists every pid seen with that comm (at most 16), `pid` is the first one, kept for older readers. `null` for a quota or a slow consumer: no other task is to blame. |
 | `cgroup` | Quota only: `{"path","cpu_max"}`, the cgroup v2 that holds the quota and its `cpu.max`. |
@@ -46,6 +55,7 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | `evidence.wait_cpu_share_pct` | Σ `wait_cpu` / Σ latency over the run. CPU findings only. |
 | `evidence.culprit_attributed_pct` | Σ `culprits_ran_us` / Σ `wait_cpu`: how much of the waiting A3 put a name on. CPU findings only. |
 | `evidence.wait_share_pct` | DI9 (#57): this finding's share of the run's Σ `wait_cpu`, the part its fix removes (the same cut as `expected_p99_us.after`). Contention: the group's run time outside throttled messages. Quota: the whole wait of throttled messages plus the wait no culprit covers in the others. Not the same key as `wait_cpu_share_pct` (Σ `wait_cpu` / Σ latency). CPU findings only. |
+| `evidence.queued_share_pct`, `avg_queued_us`, `syscall_calls`, `slow_us_per_message_min` | `slow_consumer` only, in place of the CPU keys: Σ `queued` / Σ latency, the average `queued`, the named syscall's calls, and its slow time per message counted at each bucket's lower edge (a lower bound). |
 | `evidence.culprit_ran_us` | Contention only: the culprit group's run time on the CPU while the consumer waited (throttled messages left out, DI9). |
 | `evidence.cpu_stat` | DI9 (#57), quota only: `{"nr_throttled","throttled_usec"}`, the change in the quota cgroup's `cpu.stat` between the first message and the end of the run: the kernel's own count. Left out when the cgroup is gone at the end: a `systemd-run --scope` is removed when the consumer exits, so the launch-mode runs below never had it. A cgroup that outlives the consumer should have it (not verified on a real run). |
 | `evidence.sched` | Only when `--sched` ran (always with `--diagnose`): the run totals (DI6) as raw counters, `{"cpu_percent","voluntary","involuntary","migrations"}`. `cpu_percent` = CPU time / wall time from attach to the last Sample. Quota findings add `quota_pct` = `cpu.max` quota / period, in the same unit (% of one CPU). `slow_consumer` adds `voluntary_per_message` = voluntary / messages. See [Scheduler evidence](#scheduler-evidence-di8-56). |
@@ -95,6 +105,69 @@ scenarios (`results/scenarios/`, F #14):
    wait (even at coverage ≥ 50 %), or coverage is under 50 %, the run gets
    `cpu_quota_throttling` and also a `cpu_contention` for each group that
    still ran ≥ 20 % of the run's wait in the other messages.
+
+### Thresholds
+
+| Constant (`observer/diagnose.c`) | Value | Rule |
+| --- | ---: | --- |
+| `DIAG_MIN_MESSAGES` | 5 | fewer messages: no finding |
+| `DIAG_MIN_AVG_WAIT_US` | 20 µs | average `wait_cpu` below it: no CPU finding |
+| `DIAG_MIN_WAIT_SHARE` | 20 % | Σ `wait_cpu` / Σ latency below it: no CPU finding |
+| `DIAG_MIN_COVERAGE` | 50 % | culprits cover at least this much of the wait: contention; less: look for a quota |
+| `DIAG_MIN_CULPRIT_SHARE` | 20 % | a culprit group (or the throttled wait, DI9) needs this share of the wait to get a finding |
+| `DIAG_MAX_FINDINGS` | 3 | contention findings per run |
+| throttle cut (DI9) | (period − quota) / 2 | a message waiting at least this long was throttled |
+| `DIAG_SLOW_QUEUED_SHARE` | 50 % | Σ `queued` / Σ latency for `slow_consumer` |
+| `DIAG_SLOW_PER_MSG` | 0.5 | calls of the syscall per message |
+| `DIAG_SLOW_BUCKET` | `hist[2]` (≥ 100 µs) | more than half of its calls this slow or slower |
+| `DIAG_GRADE_HIGH_PCT`, `DIAG_GRADE_MEDIUM_PCT` | 50 %, 10 % | impact grade |
+
+`diagnose_test` has a case for every rule above (DI11 added the ones for
+fewer than 5 messages, an average wait under 20 µs, a group under 20 % and
+the cap of 3 findings). `DIAG_SLOW_PER_MSG` is the one only checked from the
+passing side (`fsync` at 1.00 per message).
+
+### Calibration rerun on real runs (DI11, #59)
+
+The table above was taken from the recorded scenario files, before most of
+D's keys existed. Rerun with every rule of today's D: `CPU=7 FLAGS=--diagnose
+OUT_DIR=<scratch> scenarios/run.sh <scenario>`, consumer on CPU 7, other workers'
+workloads running on the same 20-CPU machine at the same time (timings are noisy).
+Busy loops stand in for stress-ng (not installed). The columns are summed from
+each run's own message lines.
+
+| Run | Tries | msgs | avg `wait_cpu` | `wait_cpu` / latency | attributed | Findings | p99 before → after (grade) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| baseline market-data | 3 | 100 | 0.0 µs | 0.0 % | – | **none** (3 of 3) | – |
+| baseline io-intensive | 1 | 10,000 | 124 µs | 0.1 % | 2.6 % | `slow_consumer` (`fsync`, ≥ 892 µs / msg); no CPU finding | 328 ms → `null` (`unknown`) |
+| memory io-intensive (`MemoryMax=6M`) | 1 | 10,000 | 133 µs | 0.1 % | 2.6 % | `slow_consumer` (`fsync`); no CPU finding | 533 ms → `null` (`unknown`) |
+| neighbour (2 `sh` loops) | 3 | 100 | 363-3,463 µs | 80.9-97.8 % | 100 % | `cpu_contention` (`sh`) in 3 of 3 | 3.54 ms → 136 µs, 455 → 150 µs, 3.56 ms → 160 µs (all `high`, 67-96 %) |
+| quota 1 % | 5 | 100 | 11-98 ms when throttled | 98.2-99.7 % | 0.3-1.7 % | `cpu_quota_throttling` in 3; **none** in the 2 not throttled (avg `wait_cpu` 0.0 and 1.0 µs) | 99.3 ms → 387 µs, 39.8 ms → 954 µs, 11.8 ms → 341 µs (all `high`) |
+| quota 1 % + neighbour | 5 | 100 | 96-98 ms when throttled | 99.9 % | **87.7-94.0 %** | `cpu_quota_throttling` only in the 2 throttled; `cpu_contention` (`sh`) only in the 3 not throttled | 97.7 ms → 225 µs, 99.5 ms → 232 µs; 722 → 194 µs, 608 → 182 µs, 666 → 162 µs |
+
+What the rerun confirms:
+
+- **No false blame.** The clean market-data runs, and both io-intensive runs
+  (whose only CPU wait is 0.1 % of their latency), get no CPU finding. The
+  io-intensive ones get `slow_consumer` naming `fsync`, which is correct.
+- **Coverage still separates a quota from a neighbour**, except when both are
+  there: in the throttled quota+neighbour runs the busy loops ran while the
+  consumer was throttled, so A3 covered 88-94 % of the wait, and only DI9's
+  throttle cut gives the right answer (the quota, not `sh`). As in #57, a real
+  run never printed both findings at once (throttled: quota only; not
+  throttled: contention only); both together are covered by `diagnose_test`
+  alone.
+- **The 1 % quota throttles only sometimes** (3 of 5 alone, 2 of 5 with the
+  neighbour): a 100-message burst can fit in one period's 1 ms. Unthrottled runs
+  are clean (or plain neighbour runs) and D says so.
+- `evidence.cpu_stat` appeared in none of these runs: the `systemd-run --scope`
+  is gone by the end of the run, so the key is still unverified on a real run.
+- `observer.share_of_latency_pct` was 0.03-0.55 % in 10 of the 13 runs with a
+  finding, but 5.5-10.1 % in the three unthrottled quota+neighbour runs: there
+  the observer's machine-wide BPF time (39-66 µs per message, against 2.5-4.5 µs
+  in the plain neighbour runs) includes `systemd-run`'s startup and other
+  workers' syscalls, over a run of only 100 short messages. The finding prints
+  the share, so it is visible.
 
 The 50 % split follows the scenarios' finding (#14): in a quota run, A3 still
 names whatever ran on the core (`claude`, `orca-ide`), so a name alone would
@@ -653,7 +726,13 @@ case: 21,000 → 1,000 µs). The set of findings is unchanged.
   change, so the fix is advice and the agent refuses to run it.
 - **One line per cause, with its proof.** The noisy-neighbour run produces a
   single finding. It names the exact pid that was started as the neighbour and
-  includes a command that moves it. A clean run produces nothing.
+  includes a command that moves it. A clean run produces nothing. In the DI11
+  rerun, all 18 real runs got the expected answer, including 2 quota runs that
+  were not throttled and rightly got no finding.
+- **It reads like a report.** The head example is one line: 97.8 % of the
+  latency was waiting for a CPU, `sh` ran for all of it, moving `sh` takes the
+  p99 from 3.54 ms to 136 µs (`high`, 96.1 %), and µblame itself cost 0.13 % of
+  the latency it measured.
 - **Coverage tells contention from throttling.** Both look identical in A2's
   breakdown: `wait_cpu` goes up and `kernel` stays flat. A3 always finds
   *someone* on the core. The share of the wait those tasks actually covered

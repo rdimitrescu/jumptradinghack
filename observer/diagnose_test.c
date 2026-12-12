@@ -345,6 +345,37 @@ int main(void)
 	add(100, 120000, 119000, 20000, 10000, 777, "claude");
 	CHECK(finish() == 0);
 
+	/* DI11 (#59): one case per threshold of rules 1 and 2. */
+	/* Fewer than 5 messages: too few to judge, however long the wait. */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(4, 940, 855, 855, 855, 5121, "sh");
+	CHECK(finish() == 0);
+
+	/* Average wait under 20 us, even at 100 % of a short latency. */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(100, 15, 15, 15, 15, 5121, "sh");
+	CHECK(finish() == 0);
+
+	/* A group under 20 % of the wait is not named: only sh (85 %). */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(85, 940, 855, 855, 855, 5121, "sh");
+	add(15, 940, 855, 855, 855, 5122, "yes");
+	CHECK(finish() == 1);
+	CHECK(strstr(out, "\"comm\":\"sh\""));
+	CHECK(!strstr(out, "\"comm\":\"yes\""));
+
+	/* Four groups of 25 % each: at most 3 findings. */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(25, 940, 855, 855, 855, 701, "a");
+	add(25, 940, 855, 855, 855, 702, "b");
+	add(25, 940, 855, 855, 855, 703, "c");
+	add(25, 940, 855, 855, 855, 704, "d");
+	CHECK(finish() == 3);
+
 	/* Waiting is a tiny part of a long latency (io-intensive baseline). */
 	diagnose_start(4242);
 	diagnose_set_system("/user.slice", "max 100000", "0-7");
