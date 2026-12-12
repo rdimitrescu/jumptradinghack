@@ -14,7 +14,7 @@ cd "$(dirname "$0")" || exit 1
 ROOT=$PWD
 CPU=${CPU:-$(($(nproc) - 1))}
 TMP=$(mktemp -d)
-B="\033[1m"; R="\033[1;31m"; G="\033[1;32m"; Y="\033[1;33m"; C="\033[1;36m"; N="\033[0m"
+B="\033[1m"; R="\033[1;31m"; G="\033[1;32m"; Y="\033[1;33m"; C="\033[1;36m"; D="\033[2m"; N="\033[0m"
 auto=${DEMO_AUTO:-}
 
 banner() { # step title, colour
@@ -84,82 +84,52 @@ print(json.dumps({"p99": p99, "finding": finding}))
 EOF
 }
 
+spin() { # message: shown while µblame runs
+	printf "  ${C}µblame${N} %s " "$1"
+}
+
 # ─────────────────────────────────────────────────────────────── STEP 1
-banner "STEP 1 · THE PROBLEM — a noisy neighbour shares the consumer's CPU $CPU" "$R"
-echo "  We start 'stress-ng --cpu 2' on CPU $CPU (two processes that burn CPU)"
-echo "  and run the market-data consumer on the same core, watched by µblame."
+banner "1 · THE PROBLEM   a noisy neighbour shares the consumer's CPU $CPU" "$R"
+echo "  stress-ng burns CPU $CPU; the market-data consumer runs on the same core."
 setsid stress-ng --cpu 2 --taskset "$CPU" --timeout 300s --quiet >/dev/null 2>&1 &
 stress_pid=$!
 sleep 1
-found=
-for try in 1 2 3; do
+spin "is watching the consumer…"
+for _ in 1 2 3 4; do
 	observe "$TMP/before.json"
-	S1=$(summary "$TMP/before.json")
-	if python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1])["finding"] else 1)' "$S1"; then
-		found=1
-		break
-	fi
-	echo "  (run $try: the scheduler was kind this time, trying again)"
+	python3 tools/demo_view.py has-finding "$TMP/before.json" && break
 done
-[ -z "$found" ] && { echo "  µblame found nothing to fix (the neighbour did not interfere)."; exit 0; }
-pause "to see it in the µblame TUI (q closes it)"
-tui "$TMP/before.json" 0.001
-
-python3 - "$S1" <<'EOF'
-import json, sys
-s = json.loads(sys.argv[1]); f = s["finding"]; e = f.get("evidence", {}); c = f.get("culprit") or {}
-exp = f.get("expected_p99_us") or {}
-R, Y, G, B, N = "\033[1;31m", "\033[1;33m", "\033[1;32m", "\033[1m", "\033[0m"
-print(f"""
-  {B}µblame says:{N}
-  ┌──────────────────────────────────────────────────────────────────────┐
-  │ {R}PROBLEM{N}   p99 latency {B}{s['p99']/1e3:.2f} ms{N}; {e.get('wait_cpu_share_pct', 0):.0f} % of it is waiting for a CPU
-  │ {R}CULPRIT{N}   {B}{c.get('comm', '?')}{N} (pid {c.get('pid', '?')}) runs on the consumer's CPU {f.get('cpu')}
-  │           it explains {e.get('culprit_attributed_pct', 0):.0f} % of the wait
-  │ {G}FIX{N}       {B}$ {f.get('fix')}{N}
-  │ {G}EXPECTED{N}  p99 {s['p99']/1e3:.2f} ms → {(exp.get('after') or 0)/1e3:.2f} ms (estimate)
-  └──────────────────────────────────────────────────────────────────────┘""")
-EOF
-pause "to let the agent apply the fix"
+echo "done"
+python3 tools/demo_view.py view "$TMP/before.json"
+python3 tools/demo_view.py has-finding "$TMP/before.json" || exit 0
+pause "to let the agent apply µblame's fix"
 
 # ─────────────────────────────────────────────────────────────── STEP 2
-banner "STEP 2 · THE AGENT FIXES IT — runs the command µblame proposed" "$Y"
-fix=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["finding"]["fix"])' "$S1")
-echo "  The agent only gets µblame's finding, and only runs allowlisted commands"
-echo "  (taskset on the user's own processes)."
+banner "2 · THE AGENT FIXES IT   runs the command µblame proposed" "$Y"
+echo "  The agent gets only µblame's finding and runs only allowlisted commands."
 echo
 for pid in $(pgrep -s "$stress_pid"); do
 	printf "  ${Y}agent \$${N} ${B}taskset -a -cp 0-%d %s${N}\n" $((CPU - 1)) "$pid"
 	taskset -a -cp "0-$((CPU - 1))" "$pid" >/dev/null
 done
-printf "\n  ${G}✓ stress-ng moved off CPU %s${N} (µblame's fix: %s)\n" "$CPU" "$fix"
-pause "to let µblame observe the consumer again"
+printf "  ${G}✓ stress-ng moved off CPU %s${N}\n" "$CPU"
+pause "to let µblame check the fix"
 
 # ─────────────────────────────────────────────────────────────── STEP 3
-banner "STEP 3 · µBLAME AGAIN — same workload, same CPU, observed again" "$C"
+banner "3 · µBLAME CHECKS   same workload, same CPU, observed again" "$C"
+spin "is watching the consumer again…"
 observe "$TMP/after.json"
-S2=$(summary "$TMP/after.json")
-pause "to see the new run in the µblame TUI (q closes it)"
-tui "$TMP/after.json" 0.001
+echo "done"
+python3 tools/demo_view.py view "$TMP/after.json" good
+pause "for the verdict"
 
 # ─────────────────────────────────────────────────────────────── STEP 4
-banner "STEP 4 · THE VERDICT" "$G"
-python3 - "$S1" "$S2" <<'EOF'
-import json, sys
-a, b = json.loads(sys.argv[1]), json.loads(sys.argv[2])
-G, R, B, N = "\033[1;32m", "\033[1;31m", "\033[1m", "\033[0m"
-before, after = a["p99"], b["p99"]
-gain = (1 - after / before) * 100 if before and after else 0
-ok = after is not None and before is not None and after < before * 0.8
-left = b["finding"]["finding"] if b["finding"] else "nothing"
-print(f"""
-  ┌──────────────────────────────────────────────────────────────────────┐
-  │  p99 before the fix   {R}{before/1e3:8.2f} ms{N}
-  │  p99 after the fix    {G}{after/1e3:8.2f} ms{N}    ({'−' if gain >= 0 else '+'}{abs(gain):.0f} %)
-  │  left to fix          {B}{left}{N}
-  │
-  │  {G if ok else R}{B}{'FIXED' if ok else 'NOT FIXED'}{N}: µblame found the cause, the agent applied the fix,
-  │         and µblame verified it on a new run.
-  └──────────────────────────────────────────────────────────────────────┘
-""")
-EOF
+banner "4 · THE VERDICT" "$G"
+python3 tools/demo_view.py compare "$TMP/before.json" "$TMP/after.json"
+
+if [ -z "$auto" ]; then
+	printf "\n  ${D}Optional: Enter opens both runs in the µblame TUI (before, then after; q closes each). Ctrl-C ends.${N} "
+	read -r _ </dev/tty || exit 0
+	tui "$TMP/before.json" 0.001
+	tui "$TMP/after.json" 0.001
+fi
