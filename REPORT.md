@@ -37,8 +37,6 @@ baseline; a deliberately worse version is checked to fail.
 - **Agent loop:** every fix is judged by a rerun of the same workload, not by the estimate.
 
 
-**The assignment questions (Q1–Q3), with every table and number:** [docs/ANALYSIS.md](docs/ANALYSIS.md)
-
 ---
 
 ## 1. Features
@@ -117,7 +115,36 @@ The producer already stamps every packet with `CLOCK_MONOTONIC`. When the consum
 µblame reads that packet in the kernel and computes `latency = now - timestamp` (same clock, no
 sync, no change to the app). The scheduler hooks tell it why the message waited and who held the CPU.
 
-## 5. How we used AI
+## 5. The assignment questions
+
+![syscalls per run by workload and IPC](docs/img/report/q1-syscalls-per-ipc.png)
+
+**Q1. Which IPC mechanism makes the most system calls? Why?**
+The sockets: each message costs a `send` in the producer and a `recv` in the consumer
+(cpu-intensive/net: **10,039** syscalls for 10,000 values). shm makes almost none: the data moves
+through shared memory. The code matters as much as the mechanism: cpu-intensive/unix batches the
+values with `writev`/`readv` and makes only **48** for the same 10,000 values.
+
+**Q2. Why does the `shm` variant behave differently from the socket ones?**
+No syscall carries the data, so the kernel is only entered to wait or to wake someone (`futex`).
+cpu-intensive/shm makes **40 syscalls in 112 s at 100 % CPU**, all of them start-up: the consumer
+busy-polls a counter under a mutex and never sleeps (`--sched`: `cpu_percent` 100, only involuntary
+switches). A syscall histogram cannot see this work at all. We also found that this mutex is shared by
+two processes but initialised without `PTHREAD_PROCESS_SHARED`.
+
+**Q3. How does the histogram change between `cpu-intensive` and `io-intensive`?**
+cpu-intensive: almost all syscalls are `<10µs`; the time goes to computation in user space.
+io-intensive: about a quarter of the calls move to the slow bucket, the same for shm, unix and net:
+`--per-syscall` shows they are **one `fsync` per message**. The disk sets the pace, not the IPC, and
+the per-message latency is the queue behind that `fsync`.
+
+![share of the consumer's syscalls per duration bucket](docs/img/report/q3-duration-share.png)
+
+![io-intensive: latency is the queue behind one fsync per message](docs/img/report/io-intensive-queue.png)
+
+Every table, both machines: [docs/ANALYSIS.md](docs/ANALYSIS.md).
+
+## 6. How we used AI
 
 - **Our ideas:** we came up with the features ourselves. We also left many ideas undrafted and
 kept them to ourselves.
