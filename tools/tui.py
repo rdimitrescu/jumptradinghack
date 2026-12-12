@@ -362,8 +362,14 @@ def now_panel(s):
 
 def culprit_panel(s):
     if not s.culprits:
-        return panel(Text("nobody took the consumer's core\n(no CPU waits to attribute)", style=TH["dim"]),
-                     "Culprits")
+        on = s.last_sample is not None and "top_culprits" in s.last_sample
+        if on:
+            msg = "nobody took the consumer's core\n(no CPU waits to attribute)"
+        elif s.last_sample is None:
+            msg = "waiting for the first Sample…"
+        else:
+            msg = "culprit attribution is off\n(run with --culprit, --all or --tui)"
+        return panel(Text(msg, style=TH["dim"]), "Culprits")
     t = Table(box=None, expand=True, show_edge=False, pad_edge=False, header_style=TH["dim"])
     t.add_column("WHO HELD THE CPU", no_wrap=True)
     t.add_column("MSGS", justify="right")
