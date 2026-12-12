@@ -184,6 +184,14 @@ class LatencyChart:
             yield Text("waiting for messages…" if not s.done else "no messages", style=TH["dim"])
             return
         mx, dom, span = columns(s.msgs, w * 2)
+        # Few messages over many columns leave gaps: carry the last value forward so the
+        # latency reads as a continuous line instead of scattered dots.
+        last = None
+        for x in range(len(mx)):
+            if mx[x] is None:
+                mx[x] = last
+            else:
+                last = mx[x]
         top = (max(v for v in mx if v is not None) * 1.1) or 1
         grid = [[0] * w for _ in range(h)]
         dots = ((0x01, 0x02, 0x04, 0x40), (0x08, 0x10, 0x20, 0x80))

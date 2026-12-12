@@ -128,7 +128,13 @@ banner "4 · THE VERDICT" "$G"
 python3 tools/demo_view.py compare "$TMP/before.json" "$TMP/after.json"
 
 if [ -z "$auto" ]; then
-	printf "\n  ${D}Optional: Enter opens both runs in the µblame TUI (before, then after; q closes each). Ctrl-C ends.${N} "
+	printf "\n  ${B}How to read the µblame TUI${N} (opens next: the run BEFORE the fix, then AFTER):\n"
+	printf "   ${B}top-left${N}     the line = latency of each message over time; the strip under it =\n"
+	printf "                why: ${R}red${N} = waiting for a CPU, ${Y}yellow${N} = waiting in the queue\n"
+	printf "   ${B}top-right${N}    p99 and the WHY in %%, with a one-line verdict\n"
+	printf "   ${B}culprits${N}     who held the consumer's CPU and how much of the wait it explains\n"
+	printf "   ${B}bottom-left${N}  µblame's diagnosis: the problem, the \$ fix command, the expected p99\n"
+	printf "\n  ${D}Enter opens the TUI (q closes each run, Ctrl-C ends).${N} "
 	read -r _ </dev/tty || exit 0
 	tui "$TMP/before.json" 0.001
 	tui "$TMP/after.json" 0.001
