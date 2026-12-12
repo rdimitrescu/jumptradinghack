@@ -2,3 +2,7 @@ bazel-*
 
 # Workload output, rewritten on every run
 io-intensive/*/updates.log
+
+# Plot script output (tools/plot.py) and its local matplotlib venv
+plots/
+.venv/
