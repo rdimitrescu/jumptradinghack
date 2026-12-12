@@ -89,18 +89,22 @@ spin() { # message: shown while µblame runs
 
 # ─────────────────────────────────────────────────────────────── STEP 1
 banner "1 · THE PROBLEM   a noisy neighbour shares the consumer's CPU $CPU" "$R"
-echo "  stress-ng burns CPU $CPU; the market-data consumer runs on the same core."
-setsid stress-ng --cpu 2 --taskset "$CPU" --timeout 300s --quiet >/dev/null 2>&1 &
+echo "  stress-ng (${NEIGHBOURS:-4} processes) burns CPU $CPU; the market-data consumer runs on the same core."
+setsid stress-ng --cpu "${NEIGHBOURS:-4}" --taskset "$CPU" --timeout 300s --quiet >/dev/null 2>&1 &
 stress_pid=$!
 sleep 1
 spin "is watching the consumer…"
-for _ in 1 2 3 4; do
+for _ in 1 2 3 4 5 6 7 8; do
 	observe "$TMP/before.json"
 	python3 tools/demo_view.py has-finding "$TMP/before.json" && break
 done
 echo "done"
 python3 tools/demo_view.py view "$TMP/before.json"
-python3 tools/demo_view.py has-finding "$TMP/before.json" || exit 0
+if ! python3 tools/demo_view.py has-finding "$TMP/before.json"; then
+	printf "\n  ${Y}The scheduler gave the consumer its CPU in time on every run, so there was nothing to fix.${N}\n"
+	printf "  ${Y}Run ./demo_agent.sh again (or NEIGHBOURS=6 ./demo_agent.sh for a noisier neighbour).${N}\n"
+	exit 0
+fi
 pause "to let the agent apply µblame's fix"
 
 # ─────────────────────────────────────────────────────────────── STEP 2
