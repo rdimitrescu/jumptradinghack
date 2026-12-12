@@ -63,7 +63,8 @@ int main(void)
 		"\"culprit\":{\"comm\":\"sh\",\"pid\":5121,\"pids\":[5121]}"));
 	CHECK(strstr(out, "\"messages_affected\":100"));
 	CHECK(strstr(out, "\"fix\":\"taskset -a -cp 0-2,4-7 5121\""));
-	CHECK(strstr(out, "\"before\":940.000,\"after\":null"));
+	/* DI2 (#50): after = p99 without sh's 855 us in each wait. */
+	CHECK(strstr(out, "\"before\":940.000,\"after\":85.000"));
 	CHECK(strstr(out, "\"confidence\":\"estimate\"}\n"));
 	strcpy(before_sched, out);
 
@@ -152,6 +153,24 @@ int main(void)
 		CHECK(strstr(out, "\"sched\":{\"cpu_percent\":null,"));
 	}
 
+	/*
+	 * DI2 (#50): two culprit groups, each with its own after. Without sh
+	 * the slowest are yes's 800 us; without yes, sh's 1000 us stay.
+	 */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(60, 1000, 900, 900, 900, 5121, "sh");
+	add(40, 800, 700, 700, 700, 5122, "yes");
+	CHECK(finish() == 2);
+	CHECK(strstr(out, "\"pids\":[5121]}"));
+	CHECK(strstr(out, "\"before\":1000.000,\"after\":800.000"));
+	CHECK(strstr(out, "\"before\":1000.000,\"after\":1000.000"));
+	CHECK(strstr(out, "5121") < strstr(out, "\"after\":800.000"));
+	CHECK(strstr(out, "5122") > strstr(out, "\"after\":800.000"));
+	CHECK(diagnose_p99_without_group("sh") == 800);
+	CHECK(diagnose_p99_without_group("yes") == 1000);
+	CHECK(diagnose_p99_without_group("nobody") == 1000);
+
 	/* Waits mostly unattributed and a cpu.max quota -> throttling. */
 	{
 		struct diag_sched_totals s = {
@@ -177,6 +196,8 @@ int main(void)
 	CHECK(strstr(out, "\"cpu_max\":\"1000 100000\""));
 	CHECK(strstr(out, "\"fix\":\"echo 'max 100000' > "
 			  "/sys/fs/cgroup/user.slice/run-1.scope/cpu.max\""));
+	/* DI2 (#50): after = p99 without the 99000 us no culprit covers. */
+	CHECK(strstr(out, "\"before\":120000.000,\"after\":21000.000"));
 
 	/* Same waits without any quota: nothing explains them -> no finding. */
 	diagnose_start(4242);

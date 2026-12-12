@@ -14,9 +14,11 @@
  *   3. Under it, the CPU was mostly free while the consumer was runnable: if
  *      its cgroup (or an ancestor) has a cpu.max quota -> cpu_quota_throttling.
  *      With no quota either, nothing is reported (stderr note only).
+ *   4. expected_p99_us.after (DI2, #50): diagnose_p99_without_group(), the
+ *      culprit group's run time (contention) or the wait no culprit covers
+ *      (quota) taken out of every message.
  */
 #include "diagnose.h"
-#include "rank.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -164,20 +166,55 @@ static int cmp_double(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
-/* Same rank as the Sample's message_latency_us.p99 (blame.c). */
-static double p99_us(void)
+/*
+ * The share of message m that a fix would remove (DI2, #50). comm: m's run
+ * time of that culprit group, with the same filter find_contention() groups
+ * by. NULL: the wait no culprit covers (the throttled part, for a quota).
+ */
+static double cut_us(const struct diag_msg *m, const char *comm)
+{
+	double cut;
+
+	if (!comm)
+		cut = m->wait_cpu_us - m->culprits_ran_us;
+	else if (!m->culprit_ran_us || m->culprit_pid == target ||
+		 m->culprit_pid == getpid() ||
+		 strncmp(m->culprit_comm, comm, DIAG_COMM_LEN - 1))
+		return 0;
+	else
+		cut = m->culprit_ran_us;
+	if (cut < 0)
+		cut = 0;
+	return cut > m->latency_us ? m->latency_us : cut; /* as B (rank.c) */
+}
+
+/* p99 latency with each message's cut_us() removed; see diagnose.h. */
+static double p99_cut(const char *comm, bool cut)
 {
 	double *v, p;
 	size_t i;
 
 	if (!n_msgs || !(v = malloc(n_msgs * sizeof(*v))))
-		return 0;
+		return NAN;
 	for (i = 0; i < n_msgs; i++)
-		v[i] = msgs[i].latency_us;
+		v[i] = msgs[i].latency_us - (cut ? cut_us(&msgs[i], comm) : 0);
 	qsort(v, n_msgs, sizeof(*v), cmp_double);
+	/* Same rank as the Sample's message_latency_us.p99 (blame.c). */
 	p = v[(size_t)(0.99 * (n_msgs - 1) + 0.5)];
 	free(v);
 	return p;
+}
+
+static double p99_us(void)
+{
+	double p = p99_cut(NULL, false);
+
+	return isnan(p) ? 0 : p;
+}
+
+double diagnose_p99_without_group(const char *comm)
+{
+	return p99_cut(comm, true);
 }
 
 /* Online CPUs minus `cpu`, as a taskset list ("0-2,4-19"); false if none. */
@@ -404,7 +441,6 @@ static int find_contention(FILE *out, const struct run_totals *t)
 	size_t n_acc = 0, i, j, k;
 	pid_t self = getpid();
 	int found = 0;
-	double after;
 
 	for (i = 0; i < n_msgs; i++) {
 		const struct diag_msg *m = &msgs[i];
@@ -450,11 +486,8 @@ static int find_contention(FILE *out, const struct run_totals *t)
 			break; /* sorted: the rest are smaller */
 		f.cpu = mode_cpu(acc[i].comm);
 		memcpy(f.culprit_comm, acc[i].comm, DIAG_COMM_LEN);
-		/* B's best fix is the top culprit's; NAN = "after":null. */
-		after = i == 0 && rank_best_p99_after_us() >= 0
-				? rank_best_p99_after_us()
-				: NAN;
-		print_finding(out, &f, t, acc[i].ran_us, after, &acc[i]);
+		print_finding(out, &f, t, acc[i].ran_us,
+			      diagnose_p99_without_group(acc[i].comm), &acc[i]);
 		found++;
 	}
 	return found;
@@ -486,7 +519,7 @@ static int find_quota(FILE *out, const struct run_totals *t)
 	f.avg_wait_cpu_us =
 		f.messages_affected ? wait / f.messages_affected : 0;
 	f.cpu = mode_cpu(NULL);
-	print_finding(out, &f, t, 0, NAN, NULL);
+	print_finding(out, &f, t, 0, diagnose_p99_without_group(NULL), NULL);
 	return 1;
 }
 

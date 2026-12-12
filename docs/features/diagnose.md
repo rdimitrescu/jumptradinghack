@@ -48,7 +48,7 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | `evidence.sched` | Only when `--sched` ran (always with `--diagnose`): the run totals (DI6) as raw counters, `{"cpu_percent","voluntary","involuntary","migrations"}`. `cpu_percent` = CPU time / wall time from attach to the last Sample. Quota findings add `quota_pct` = `cpu.max` quota / period, in the same unit (% of one CPU). `slow_consumer` adds `voluntary_per_message` = voluntary / messages. See [Scheduler evidence](#scheduler-evidence-di8-56). |
 | `fix` | A command a person can run, except for `slow_consumer`: there it is advice text for a code change, never a command, and G (`tools/agent_loop.py`) refuses it. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads), one per pid of the group, joined with `; ` (`taskset -a -cp 0-2,4-19 5121; taskset -a -cp 0-2,4-19 5122`). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
 | `expected_p99_us.before` | p99 latency of the run (same rank as the Sample's `p99`). |
-| `expected_p99_us.after` | p99 without the culprit, from B (`rank_best_p99_after_us()`, `observer/rank.h`). Only the top `cpu_contention` finding gets it, since B's number belongs to its best-ranked culprit. It is `null` for other findings and for a quota: B models removing a task, not lifting a quota. |
+| `expected_p99_us.after` | p99 after the fix, computed by D for **every** finding (DI2, #50; `diagnose_p99_without_group()`, `observer/diagnose.h`), at the same rank as `before`. Contention: each message loses its culprit group's run time inside its `wait_cpu` (the group's comm, all its pids); the same model as B, so it equals B's `p99_after_us` for that group. Quota: each message loses the part of its `wait_cpu` no culprit covers (`wait_cpu` − `culprits_ran_us`, the throttled part). A first-order estimate: nothing else takes the freed CPU time, no queueing effects. `null` for `slow_consumer` (DI7: no per-message model of the syscall time yet) and if no p99 can be computed. |
 | `confidence` | Always `"estimate"`. Nothing is applied automatically; G re-runs the observer to check the fix. |
 
 ## The rules
@@ -212,7 +212,7 @@ Every output line parses as JSON. `bazel test //...` includes `diagnose_test`,
 which covers the classifier without BPF: clean, neighbour, quota, unexplained
 wait, and waiting that is a small share of latency.
 
-The quota run, with the wrapper by hand (output to a scratch file, not `results/`):
+The quota run, with the wrapper by hand (output to a scratch file, not `results/`; recorded before DI2, so `after` is `null`, see below):
 
 ```json
 {"event":"finding","finding":"cpu_quota_throttling","target_pid":387043,"cpu":0,
@@ -228,6 +228,44 @@ The quota run, with the wrapper by hand (output to a scratch file, not `results/
 In the same run, B's `fix_ranking` ranked "isolate CPU 0 from orca-ide" first
 with a 0.7 % gain. Removing a task cannot help here, and D says so: the wait
 comes from the quota.
+
+### Expected p99 after the fix, for every finding (DI2, #50)
+
+Before DI2, `after` was B's best fix (`rank_best_p99_after_us()`), so only the
+top contention finding had a number; findings 2-3 and quota findings printed
+`null`. D now keeps each message's latency, wait and culprit, so it computes the
+counterfactual itself, per finding: `diagnose_p99_without_group(comm)` for a
+culprit group, `diagnose_p99_without_group(NULL)` for the throttled wait. D no
+longer depends on `rank.h`; B's `fix_ranking` line is unchanged.
+`diagnose_test` checks two culprit groups with their own `after` (`sh` 1000 →
+800 µs, `yes` 1000 → 1000 µs: the slowest messages are `sh`'s), the neighbour
+(940 → 85 µs) and the quota (120000 → 21000 µs).
+
+Real runs (dev machine, CPU 5, other workers running workloads at the same time,
+market-data/unix with a private socket path, 100 messages):
+
+| Run | B `p99_after_us` (same group) | D `before` → `after` |
+| --- | ---: | ---: |
+| neighbour: two `taskset -c 5 sh -c 'while :; do :; done'` loops, consumer on CPU 5 | `sh`: 163.852 | 3494.036 → **163.852** (equal) |
+| quota: `systemd-run --user --scope -p CPUQuota=1%`, consumer on CPU 5 (throttled on try 2) | `orca-ide`: 91408.506 (−7.9 %) | 99265.797 → **8091.328** (−92 %) |
+| clean, consumer on CPU 5 | | no finding |
+
+The quota finding of that run:
+
+```json
+{"event":"finding","finding":"cpu_quota_throttling","target_pid":676855,"cpu":5,
+ "culprit":null,
+ "cgroup":{"path":"/user.slice/user-1000.slice/user@1000.service/app.slice/run-p676855-i678659.scope",
+           "cpu_max":"1000 100000"},
+ "evidence":{"messages":100,"messages_affected":99,"avg_wait_cpu_us":99091.885,
+             "wait_cpu_share_pct":99.9,"culprit_attributed_pct":8.0},
+ "fix":"echo 'max 100000' > /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-p676855-i678659.scope/cpu.max",
+ "expected_p99_us":{"before":99265.797,"after":8091.328},"confidence":"estimate"}
+```
+
+It shows the two fixes side by side: moving the task B ranks first buys 8 %,
+lifting the quota buys 92 %. The rest (8 ms) is the culprits' 8 % share of the
+wait, which lifting the quota does not remove in this model.
 
 ### Run totals for D (DI6, #54)
 
@@ -362,9 +400,10 @@ still to be done once stress-ng is installed (#49 stays open for it).
   *someone* on the core. The share of the wait those tasks actually covered
   (100 % vs 1-24 %) decides between "move this task" and "lift this quota". The
   cgroup's `cpu.max` confirms it.
-- **The estimate is B's, and it is labelled.** `expected_p99_us.after` is the
-  counterfactual from fix ranking (B): 297 → 145 µs here. `confidence` stays
-  `estimate` until the loop (G) re-runs and measures it.
+- **Every finding carries its estimate, and it is labelled.**
+  `expected_p99_us.after` is the same counterfactual as fix ranking (B), computed
+  by D per finding: 297 → 145 µs for the neighbour, 99 → 8 ms for the quota
+  (DI2). `confidence` stays `estimate` until the loop (G) re-runs and measures it.
 
 ## Limits
 

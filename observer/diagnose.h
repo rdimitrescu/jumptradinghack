@@ -68,11 +68,16 @@ void diagnose_set_system(const char *cgroup, const char *cpu_max,
 int diagnose_finish(FILE *out);
 
 /*
- * expected_p99_us.after comes from B (#10, rank.h): rank_best_p99_after_us(),
- * the p99 without the run's best-ranked culprit, so only the top
- * cpu_contention finding gets it (--diagnose turns on --rank, and main.c
- * prints the fix_ranking line before the findings). Otherwise "after":null.
+ * DI2 (#50): expected_p99_us.after, computed by D for every finding. The p99
+ * latency of the run (same rank as the Sample's p99) once each message loses
+ *   comm != NULL: the run time of culprit group `comm` inside its wait_cpu
+ *                (cpu_contention; equals B's p99_after_us for that group),
+ *   comm == NULL: the part of its wait_cpu no culprit covers (the throttled
+ *                part, cpu_quota_throttling).
+ * A first-order estimate: nothing else takes the freed time, no queueing.
+ * NAN with no messages. Call between diagnose_add() and the next start.
  */
+double diagnose_p99_without_group(const char *comm);
 
 /*
  * DI6 (#54): run totals of --sched (I05/I06) and --per-syscall (I01), since
