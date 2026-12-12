@@ -446,7 +446,13 @@ def culprit_panel(s):
         g.append("█" * round(cov / 5), style=TH["good"] if cov >= 50 else TH["accent"])
         g.append("░" * (20 - round(cov / 5)), style=TH["panel"])
         g.append(f" {cov:.0f}% of wait cpu", style=TH["fg"])
-        if cov < 50:
+        have = [m for m in s.msgs if m[2] is not None]
+        tot = sum((m[2] or 0) + (m[3] or 0) + (m[4] or 0) for m in have) or 1
+        wait_share = sum(m[3] or 0 for m in have) / tot * 100
+        if wait_share < 10:
+            g.append(f"\n→ waiting for a CPU is only {wait_share:.1f}% of the latency: nothing to fix here",
+                     style=TH["dim"])
+        elif cov < 50:
             g.append("\n→ mostly not contention: quota throttling?", style=TH["accent"])
         body.append(g)
     return panel(Group(*body), "Culprits")
