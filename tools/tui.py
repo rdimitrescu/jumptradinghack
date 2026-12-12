@@ -31,6 +31,7 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.segment import Segment
 from rich.style import Style
+from rich.styled import Styled
 from rich.table import Table
 from rich.text import Text
 
@@ -757,7 +758,8 @@ def render(s):
                           Layout(loop_panel(s) if loop else diagnosis_panel(s), ratio=1 if wide else 2))
             bodies = [top, mid, bot]
         lay.split_column(Layout(header(s), size=1), *bodies, Layout(footer(s), size=1))
-        return Panel(lay, box=box.SIMPLE, padding=0, style=f"on {TH['bg']}")
+        # no outer Panel: its blank top/bottom lines pushed the key bar off the screen
+        return Styled(lay, f"on {TH['bg']}")
 
 
 # ---------------------------------------------------------------- io
