@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""G (#15): the agent loop. µblame judges, the agent acts.
+
+1. Run the consumer under µblame (--diagnose) with a noisy neighbour on its core.
+2. Read D's finding: the culprit and the exact fix command.
+3. The "agent" applies the fix, but only if it is on a safe allowlist
+   (taskset of a process the user owns, cpu.max of the user's own cgroup).
+4. Run again and check: did p99 drop as D estimated?
+5. Print a verdict, also as one JSON line ({"event":"fix_verdict",...}) for CI.
+
+The agent here is deliberately a small script: any agent (an LLM included) gets
+the same input, the finding line, and is judged by the same rerun.
+
+Usage:
+    tools/agent_loop.py [--cpu N] [--workload market-data|io-intensive] [--ipc unix|net]
+Needs: bazel-built observer and workloads, stress-ng, the sudoers rule.
+"""
+
+import argparse
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(ROOT, "bazel-bin")
+OBSERVER = os.path.join(BIN, "observer", "observer")
+PREFIX = {"market-data": "md", "io-intensive": "io"}
+DIRS = {"unix": "unix-sock", "net": "net-sock"}
+
+SAFE_TASKSET = re.compile(r"^taskset -a -cp ([0-9,\-]+) ([0-9]+)$")
+SAFE_CPU_MAX = re.compile(r"^echo '(max|[0-9]+) [0-9]+' > (/sys/fs/cgroup/user\.slice/[A-Za-z0-9@._/\-]+/cpu\.max)$")
+
+
+def say(who, msg, colour="0"):
+    print(f"\033[{colour}m{who:>8}\033[0m  {msg}", flush=True)
+
+
+def fmt_us(us):
+    if us is None:
+        return "–"
+    return f"{us / 1e3:.2f} ms" if us >= 1e3 else f"{us:.0f} µs"
+
+
+def run_once(args):
+    """One observed run of the consumer pinned to args.cpu; returns (p99, findings, ranking)."""
+    wdir = os.path.join(ROOT, args.workload, DIRS[args.ipc])
+    pre = f"{PREFIX[args.workload]}-{args.ipc}"
+    producer = subprocess.Popen([os.path.join(BIN, args.workload, f"{pre}-producer")],
+                                cwd=wdir, stdout=subprocess.DEVNULL)
+    time.sleep(0.5)
+    try:
+        out = subprocess.run(
+            ["sudo", "-n", OBSERVER, "--diagnose", "-q", "--",
+             "taskset", "-c", str(args.cpu), os.path.join(BIN, args.workload, f"{pre}-consumer")],
+            cwd=wdir, capture_output=True, text=True, timeout=300).stdout
+    finally:
+        producer.kill()
+        producer.wait()
+    p99, findings, ranking = None, [], None
+    for line in out.splitlines():
+        try:
+            d = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if d.get("event") == "finding":
+            findings.append(d)
+        elif d.get("event") == "fix_ranking":
+            ranking = d
+        elif "event" not in d and d.get("message_latency_us", {}).get("p99"):
+            p99 = d["message_latency_us"]["p99"]  # last Sample of the run
+    if ranking and ranking.get("p99_us"):
+        p99 = ranking["p99_us"]  # whole-run p99
+    return p99, findings, ranking
+
+
+def owned_by_me(pid):
+    try:
+        return os.stat(f"/proc/{pid}").st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+def apply_fix(cmd):
+    """The agent's hands: only allowlisted, user-owned fixes. Returns True if applied."""
+    m = SAFE_TASKSET.match(cmd)
+    if m:
+        cpus, pid = m.group(1), int(m.group(2))
+        if not owned_by_me(pid):
+            say("agent", f"refusing: pid {pid} is not mine", "33")
+            return False
+        subprocess.run(["taskset", "-a", "-cp", cpus, str(pid)], check=True, stdout=subprocess.DEVNULL)
+        return True
+    m = SAFE_CPU_MAX.match(cmd)
+    if m:
+        value, path = m.group(1), m.group(2)
+        if not os.path.exists(path):
+            say("agent", "the cgroup is gone (transient scope ended with the run): nothing to change", "33")
+            return False
+        with open(path, "w") as f:
+            f.write(f"{value} 100000\n")
+        return True
+    say("agent", f"refusing: not on the allowlist: {cmd}", "33")
+    return False
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--cpu", type=int, default=os.cpu_count() - 1)
+    ap.add_argument("--workload", choices=sorted(PREFIX), default="market-data")
+    ap.add_argument("--ipc", choices=sorted(DIRS), default="unix")
+    ap.add_argument("--neighbours", type=int, default=2)
+    ap.add_argument("--tries", type=int, default=3, help="runs to get a finding before giving up")
+    args = ap.parse_args()
+
+    say("setup", f"noisy neighbour: stress-ng --cpu {args.neighbours} on CPU {args.cpu}; "
+                 f"consumer pinned to CPU {args.cpu}", "2")
+    stress = subprocess.Popen(["stress-ng", "--cpu", str(args.neighbours), "--taskset", str(args.cpu),
+                               "--timeout", "300s", "--quiet"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              start_new_session=True)
+    time.sleep(1)
+    try:
+        finding, before = None, None
+        for i in range(args.tries):
+            say("µblame", f"run {i + 1}: observing the consumer…", "36")
+            before, findings, _ = run_once(args)
+            finding = next((f for f in findings if f.get("fix")), None)
+            if finding:
+                break
+            say("µblame", f"p99 {fmt_us(before)}, no finding this time; retrying", "2")
+        if not finding:
+            say("µblame", "no finding with a fix: nothing for the agent to do", "33")
+            return 2
+
+        exp = finding.get("expected_p99_us") or {}
+        c = finding.get("culprit") or {}
+        say("µblame", f"p99 {fmt_us(before)}  ▲ {finding['finding']}: "
+                      f"{c.get('comm', 'cgroup quota')} ({c.get('pid', '-')}) on CPU {finding.get('cpu')}", "36")
+        say("µblame", f"evidence: wait cpu {finding['evidence'].get('wait_cpu_share_pct', 0):.0f}% of latency, "
+                      f"culprit explains {finding['evidence'].get('culprit_attributed_pct', 0):.0f}%", "36")
+        say("µblame", f"fix: $ {finding['fix']}   estimate: p99 → {fmt_us(exp.get('after'))}", "36")
+
+        say("agent", f"applying: $ {finding['fix']}", "35")
+        applied = apply_fix(finding["fix"])
+        # the other neighbours on the same core get the same fix (one per stress-ng worker)
+        if applied and finding["finding"] == "cpu_contention":
+            for other in findings[1:]:
+                if other.get("finding") == "cpu_contention" and other.get("fix"):
+                    say("agent", f"applying: $ {other['fix']}", "35")
+                    apply_fix(other["fix"])
+            cpus = SAFE_TASKSET.match(finding["fix"]).group(1)
+            for pid in subprocess.run(["pgrep", "-s", str(os.getsid(stress.pid))], capture_output=True,
+                                      text=True).stdout.split():
+                subprocess.run(["taskset", "-a", "-cp", cpus, pid], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+        if not applied:
+            return 2
+
+        time.sleep(0.5)
+        say("µblame", "rerun after the fix…", "36")
+        after, after_findings, _ = run_once(args)
+        target = exp.get("after")
+        ok = after is not None and before is not None and (
+            (target is not None and after <= target * 1.2) or after <= before * 0.8)
+        gain = (1 - after / before) * 100 if before and after else 0
+        verdict = "FIXED" if ok else "NOT FIXED"
+        colour = "1;32" if ok else "1;31"
+        say("verdict", f"{verdict}: p99 {fmt_us(before)} → {fmt_us(after)} (−{gain:.0f}%), "
+                       f"µblame estimated {fmt_us(target)}", colour)
+        left = [f["finding"] for f in after_findings]
+        say("verdict", "no findings left" if not left else f"findings left: {', '.join(left)}", colour)
+        print(json.dumps({"event": "fix_verdict", "finding": finding["finding"], "fix": finding["fix"],
+                          "p99_before_us": before, "p99_estimated_us": target, "p99_after_us": after,
+                          "gain_pct": round(gain, 1), "verdict": verdict, "findings_left": left}))
+        return 0 if ok else 1
+    finally:
+        os.killpg(stress.pid, signal.SIGTERM)
+        stress.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

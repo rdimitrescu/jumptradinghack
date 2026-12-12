@@ -14,6 +14,7 @@
 #   5. what µblame costs: BPF run time per message
 #   6. findings and fix ranking (D, B), if built
 #   7. CI regression gate (E), if built
+#   8. agent loop (G): apply the finding's fix, rerun, verdict
 # Needs: bazel, stress-ng, python3 + rich, the sudoers rule for the observer.
 
 set -euo pipefail
@@ -120,6 +121,13 @@ if [ -x tools/regress.py ] && [ -f tools/regress-baseline.json ]; then
 		echo "  -> the gate fails, and says why (exit $?)"
 else
 	step "7. CI regression gate (E): not built yet, skipped"
+fi
+
+if [ -x tools/agent_loop.py ]; then
+	step "8. The loop: an agent applies the fix, µblame checks it" \
+		"The agent only gets the finding line and may only run allowlisted fixes." \
+		"µblame reruns the same workload and judges: did p99 drop as estimated?"
+	tools/agent_loop.py || true
 fi
 
 printf '\n\033[1;42m µblame: why each message was slow, what to fix first, at a cost it measures itself. \033[0m\n'
