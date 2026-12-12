@@ -153,8 +153,8 @@ static void account(const struct msg_event *e)
 			.culprits_ran_us = e->culprit_total_ns / 1000.0,
 			.culprit_ran_us = e->culprit.ran_ns / 1000.0,
 			.culprit_pid = (pid_t)e->culprit.pid,
-			.culprit_cpu =
-				e->culprit.ran_ns ? e->culprit.cpu : e->cpu,
+			.culprit_cpu = e->culprit.ran_ns ? e->culprit.cpu
+							 : e->cpu,
 		};
 
 		memcpy(d.culprit_comm, e->culprit.comm, DIAG_COMM_LEN);
@@ -276,7 +276,10 @@ void blame_print_keys(void)
 
 	if (!skel)
 		return;
-	blame_consume();
+	/*
+	 * No blame_consume() here: this runs in the middle of the Sample line,
+	 * so an event printed now would split it. main.c consumes just before.
+	 */
 
 	percpu = calloc(ncpus, sizeof(*percpu));
 	for (k = 0; percpu && k < BLAME_NR_COUNTERS; k++) {

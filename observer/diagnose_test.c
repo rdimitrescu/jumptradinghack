@@ -22,8 +22,8 @@ static int finish(void)
 	return found;
 }
 
-static void add(int n, double latency, double wait, double culprits, double top,
-		pid_t pid, const char *comm)
+static void add(int n, double latency, double wait, double culprits,
+		double top, pid_t pid, const char *comm)
 {
 	struct diag_msg m = {
 		.latency_us = latency,
@@ -54,8 +54,7 @@ int main(void)
 	diagnose_set_system("/user.slice", "max 100000", "0-7");
 	add(100, 940, 855, 855, 855, 5121, "sh");
 	CHECK(finish() == 1);
-	CHECK(strstr(out,
-		     "\"event\":\"finding\",\"finding\":\"cpu_contention\""));
+	CHECK(strstr(out, "\"event\":\"finding\",\"finding\":\"cpu_contention\""));
 	CHECK(strstr(out, "\"target_pid\":4242,\"cpu\":3"));
 	CHECK(strstr(out, "\"culprit\":{\"comm\":\"sh\",\"pid\":5121}"));
 	CHECK(strstr(out, "\"messages_affected\":100"));

@@ -22,9 +22,9 @@
 struct diag_msg {
 	double latency_us;
 	double wait_cpu_us;
-	double culprits_ran_us; /* all tasks seen on the CPU during the wait */
-	double culprit_ran_us;	/* the top one; 0 = no culprit */
-	pid_t culprit_pid;	/* tgid of the top culprit */
+	double culprits_ran_us;	 /* all tasks seen on the CPU during the wait */
+	double culprit_ran_us;	 /* the top one; 0 = no culprit */
+	pid_t culprit_pid;	 /* tgid of the top culprit */
 	unsigned int culprit_cpu; /* the consumer's CPU during the wait */
 	char culprit_comm[DIAG_COMM_LEN];
 };
@@ -38,12 +38,12 @@ enum diag_kind {
 struct diag_finding {
 	enum diag_kind kind;
 	pid_t target_pid;
-	int cpu;	   /* the contended CPU; -1 = unknown */
+	int cpu;	 /* the contended CPU; -1 = unknown */
 	pid_t culprit_pid; /* 0 for cpu_quota_throttling */
 	char culprit_comm[DIAG_COMM_LEN];
 	unsigned long long messages_affected;
-	double avg_wait_cpu_us; /* over the affected messages */
-	double p99_before_us;	/* p99 latency of the whole run */
+	double avg_wait_cpu_us;	   /* over the affected messages */
+	double p99_before_us;	   /* p99 latency of the whole run */
 };
 
 /* Start a run for `target_pid`. Resets everything collected so far. */

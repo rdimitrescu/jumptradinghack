@@ -221,6 +221,9 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 	unsigned long long syscalls = 0;
 	int b;
 
+	/* Print pending message events first: never inside the Sample line. */
+	if (blame_on)
+		blame_consume();
 	stats_print_json_keys(stdout, (long long)time(NULL), pid, s);
 	if (blame_on)
 		blame_print_keys(); /* A1/A2 keys, after the required ones */
