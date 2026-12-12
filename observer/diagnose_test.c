@@ -1,4 +1,5 @@
 /* D (#12): the finding classifier, without BPF or root. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +22,18 @@ static int finish(void)
 	out[n] = 0;
 	fclose(f);
 	return found;
+}
+
+/* Removes `,"key":{...}` (no nested braces) from `s`. */
+static void strip_key(char *s, const char *key)
+{
+	char pat[64], *a, *b;
+
+	snprintf(pat, sizeof(pat), ",\"%s\":{", key);
+	a = strstr(s, pat);
+	if (!a || !(b = strchr(a, '}')))
+		return;
+	memmove(a, b + 1, strlen(b + 1) + 1);
 }
 
 static void add(int n, double latency, double wait, double culprits, double top,
@@ -65,6 +78,7 @@ int main(void)
 	CHECK(strstr(out, "\"fix\":\"taskset -a -cp 0-2,4-7 5121\""));
 	/* DI2 (#50): after = p99 without sh's 855 us in each wait. */
 	CHECK(strstr(out, "\"before\":940.000,\"after\":85.000"));
+	CHECK(strstr(out, ",\"explained_pct\":91.0},\"fix\":"));
 	CHECK(strstr(out, "\"confidence\":\"estimate\"}\n"));
 	strcpy(before_sched, out);
 
@@ -91,7 +105,49 @@ int main(void)
 		for (i = 0; i < 100; i++)
 			diagnose_add(&m);
 		CHECK(finish() == 1);
+		/* Only DI4's breakdown_p99_us (#52) differs. */
+		CHECK(strstr(out, ",\"breakdown_p99_us\":{\"queued\":50.0,"
+				  "\"wait_cpu\":855.0,\"kernel\":35.0}"));
+		strip_key(out, "breakdown_p99_us");
+		strip_key(before, "breakdown_p99_us");
 		CHECK(strcmp(out, before) == 0);
+	}
+
+	/*
+	 * DI4 (#52): the breakdown averages only the messages at or above p99:
+	 * 98 fast ones and 2 slow ones of two kinds: p99 is the rank 98 of 100.
+	 */
+	{
+		struct diag_msg fast = {.latency_us = 100,
+					.wait_cpu_us = 80,
+					.queued_us = 10,
+					.kernel_us = 10},
+				slow1 = {.latency_us = 4000,
+					 .wait_cpu_us = 3900,
+					 .queued_us = 40,
+					 .kernel_us = 60},
+				slow2 = {.latency_us = 4000,
+					 .wait_cpu_us = 3800,
+					 .queued_us = 120,
+					 .kernel_us = 80};
+		int i;
+
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice", "max 100000", "0-7");
+		for (i = 0; i < 100; i++) {
+			struct diag_msg m = i == 98   ? slow1
+					    : i == 99 ? slow2
+						      : fast;
+
+			m.culprits_ran_us = m.culprit_ran_us = m.wait_cpu_us;
+			m.culprit_pid = 5121;
+			m.culprit_cpu = 3;
+			strcpy(m.culprit_comm, "sh");
+			diagnose_add(&m);
+		}
+		CHECK(finish() == 1);
+		CHECK(strstr(out, "\"breakdown_p99_us\":{\"queued\":80.0,"
+				  "\"wait_cpu\":3850.0,\"kernel\":70.0}"));
 	}
 
 	/*
@@ -139,8 +195,8 @@ int main(void)
 		CHECK(finish() == 1);
 		CHECK(strstr(out, "\"culprit_ran_us\":85500.000,\"sched\":{"
 				  "\"cpu_percent\":4.9,\"voluntary\":198,"
-				  "\"involuntary\":2,\"migrations\":0}},"
-				  "\"fix\":"));
+				  "\"involuntary\":2,\"migrations\":0},"
+				  "\"breakdown_p99_us\":{"));
 		CHECK(!strstr(out, "quota_pct"));
 
 		/* No Sample yet (wall 0): cpu_percent unknown. */
@@ -165,6 +221,9 @@ int main(void)
 	CHECK(strstr(out, "\"pids\":[5121]}"));
 	CHECK(strstr(out, "\"before\":1000.000,\"after\":800.000"));
 	CHECK(strstr(out, "\"before\":1000.000,\"after\":1000.000"));
+	/* DI4 (#52): each finding's own share of the p99. */
+	CHECK(strstr(out, "\"explained_pct\":20.0}"));
+	CHECK(strstr(out, "\"explained_pct\":0.0}"));
 	CHECK(strstr(out, "5121") < strstr(out, "\"after\":800.000"));
 	CHECK(strstr(out, "5122") > strstr(out, "\"after\":800.000"));
 	CHECK(diagnose_p99_without_group("sh") == 800);
@@ -198,6 +257,7 @@ int main(void)
 			  "/sys/fs/cgroup/user.slice/run-1.scope/cpu.max\""));
 	/* DI2 (#50): after = p99 without the 99000 us no culprit covers. */
 	CHECK(strstr(out, "\"before\":120000.000,\"after\":21000.000"));
+	CHECK(strstr(out, "\"explained_pct\":82.5}"));
 
 	/* Same waits without any quota: nothing explains them -> no finding. */
 	diagnose_start(4242);
@@ -251,6 +311,9 @@ int main(void)
 			     "\"syscall\":{\"name\":\"fsync\","
 			     "\"per_message\":1.00,\"slow_calls\":10001}"));
 		CHECK(strstr(out, "\"queued_share_pct\":99.9"));
+		/* DI4 (#52): every finding has the keys; no "after" yet. */
+		CHECK(strstr(out, ",\"breakdown_p99_us\":{"));
+		CHECK(strstr(out, ",\"explained_pct\":null},\"fix\":"));
 		CHECK(strstr(out, "\"slow_us_per_message_min\":1031.600"));
 		CHECK(strstr(out,
 			     "\"fix\":\"consumer spends ~1.0 ms per message "

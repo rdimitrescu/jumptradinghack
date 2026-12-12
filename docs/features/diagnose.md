@@ -46,6 +46,8 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | `evidence.culprit_attributed_pct` | Σ `culprits_ran_us` / Σ `wait_cpu`: how much of the waiting A3 put a name on. CPU findings only. |
 | `evidence.culprit_ran_us` | Contention only: the culprit group's run time on the CPU while the consumer waited. |
 | `evidence.sched` | Only when `--sched` ran (always with `--diagnose`): the run totals (DI6) as raw counters, `{"cpu_percent","voluntary","involuntary","migrations"}`. `cpu_percent` = CPU time / wall time from attach to the last Sample. Quota findings add `quota_pct` = `cpu.max` quota / period, in the same unit (% of one CPU). `slow_consumer` adds `voluntary_per_message` = voluntary / messages. See [Scheduler evidence](#scheduler-evidence-di8-56). |
+| `evidence.breakdown_p99_us` | `{"queued","wait_cpu","kernel"}`: A2's breakdown averaged over the messages at or above the p99 (at least one), in µs. The three add up to those messages' average latency (DI4, #52). The same for every finding of a run. |
+| `evidence.explained_pct` | (`expected_p99_us.before` − `after`) / `before` × 100: the share of the p99 this finding's fix removes. `null` whenever `after` is `null` (DI4, #52). |
 | `fix` | A command a person can run, except for `slow_consumer`: there it is advice text for a code change, never a command, and G (`tools/agent_loop.py`) refuses it. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads), one per pid of the group, joined with `; ` (`taskset -a -cp 0-2,4-19 5121; taskset -a -cp 0-2,4-19 5122`). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
 | `expected_p99_us.before` | p99 latency of the run (same rank as the Sample's `p99`). |
 | `expected_p99_us.after` | p99 after the fix, computed by D for **every** finding (DI2, #50; `diagnose_p99_without_group()`, `observer/diagnose.h`), at the same rank as `before`. Contention: each message loses its culprit group's run time inside its `wait_cpu` (the group's comm, all its pids); the same model as B, so it equals B's `p99_after_us` for that group. Quota: each message loses the part of its `wait_cpu` no culprit covers (`wait_cpu` − `culprits_ran_us`, the throttled part). A first-order estimate: nothing else takes the freed CPU time, no queueing effects. `null` for `slow_consumer` (DI7: no per-message model of the syscall time yet) and if no p99 can be computed. |
@@ -385,6 +387,62 @@ fallback (`"also_moved":[<the other loop>]`): p99 4.44 ms → 68 µs, 3.51 ms �
 ran/wait 0.52), so both pids should appear in one finding; that acceptance run is
 still to be done once stress-ng is installed (#49 stays open for it).
 
+## Where the p99 went (DI4, #52)
+
+A finding said what was wrong but not how much of the tail it accounts for. Two
+evidence keys now say it:
+
+- `breakdown_p99_us`: over the slowest messages (latency at or above the run's
+  p99, the same rank as the Sample's `p99`; p99 is one of the latencies, so at
+  least one message), the average `queued`, `wait_cpu` and `kernel`. A2 splits
+  every latency into exactly these three parts, so they add up to the average
+  latency of those messages. It is the tail's breakdown, where the Sample's
+  `breakdown_avg_us` is the whole Interval's.
+- `explained_pct`: (before − after) / before × 100, from the same `after` as
+  `expected_p99_us`, so the two never disagree. The rest (100 − `explained_pct`)
+  is what this fix leaves in the p99. Since DI2 (#50) every CPU finding has its
+  own `after`, so each one says its own share (two culprits of 200 and 0 µs on
+  a 1,000 µs p99 read 20.0 and 0.0; a quota 120,000 → 21,000 µs reads 82.5).
+  `slow_consumer` has no `after` yet, so it prints `"explained_pct":null`.
+
+`diagnose_test` checks that only the messages at or above p99 are averaged (98
+fast + 2 slow messages → the average of the 2 slow ones), that the DI3 case
+prints the same bytes apart from the new keys, the shares above, and that
+`slow_consumer` carries both keys.
+
+Real run (dev machine, consumer and two `taskset -c 3 sh -c 'while :; do :; done'`
+loops on CPU 3, `--diagnose --latency --breakdown`; other workers ran workloads
+at the same time, so timings are noisy):
+
+```json
+{"event":"finding","finding":"cpu_contention","target_pid":676263,"cpu":3,
+ "culprit":{"comm":"sh","pid":675791,"pids":[675791]},
+ "evidence":{"messages":100,"messages_affected":100,"avg_wait_cpu_us":8441.201,
+             "wait_cpu_share_pct":99.1,"culprit_attributed_pct":100.0,"culprit_ran_us":298410.752,
+             "breakdown_p99_us":{"queued":126.8,"wait_cpu":8405.1,"kernel":0.5},
+             "explained_pct":34.8},
+ "fix":"taskset -a -cp 0-2,4-19 675791","expected_p99_us":{"before":8532.238,"after":5560.781},
+ "confidence":"estimate"}
+```
+
+Checked against the run's message lines: 2 messages are at or above p99
+(8,532.2 µs), their average latency is 8,532.4 µs, and the parts add up to
+8,532.4 µs (difference 0.02 µs, within the ±1 µs acceptance). `wait_cpu` is
+98.5 % of it. (8,532.2 − 5,560.8) / 8,532.2 = 34.8 %: moving the named loop
+explains about a third of the p99 in B's model (this run was before DI2; D's
+`after` uses the same model). B removes only the named loop;
+the second loop on the same CPU, which A3 did not name (see DI1 above), is
+likely much of the rest, though this run does not measure that.
+
+A rerun after rebasing on DI7/DI8 (the keys now follow `sched`) gave
+`{"queued":41.2,"wait_cpu":3572.7,"kernel":0.6}` for 2 p99 messages averaging
+3,614.4 µs (parts 3,614.5 µs) and `"explained_pct":96.4` (3,614 → 129 µs). Its
+culprit was another worker's busy loop that was also pinned to CPU 3.
+With DI2 on main, a third run gave `{"queued":191.2,"wait_cpu":1432.2,"kernel":0.7}`
+(2 p99 messages averaging 1,624.1 µs, parts 1,624.1 µs) and `"explained_pct":88.2`
+from D's own `after` (1,624 → 191 µs), equal to B's `gain_pct` for the same
+culprit (88.2).
+
 ## What it shows
 
 - **It names the slow syscall by itself (DI7).** In io-intensive, µblame now
@@ -404,6 +462,10 @@ still to be done once stress-ng is installed (#49 stays open for it).
   `expected_p99_us.after` is the same counterfactual as fix ranking (B), computed
   by D per finding: 297 → 145 µs for the neighbour, 99 → 8 ms for the quota
   (DI2). `confidence` stays `estimate` until the loop (G) re-runs and measures it.
+- **It says how much of the tail it explains.** `breakdown_p99_us` shows the
+  slowest messages were 98.5 % waiting for a CPU, and `explained_pct` says the
+  fix accounts for 34.8 % of the p99, so the remaining 65 % is visibly left over
+  instead of implied away.
 
 ## Limits
 

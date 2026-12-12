@@ -217,6 +217,38 @@ double diagnose_p99_without_group(const char *comm)
 	return p99_cut(comm, true);
 }
 
+/*
+ * DI4 (#52): A2's breakdown averaged over the messages at or above `p99`
+ * (p99_us() is one of the latencies, so at least one message; the parts add
+ * up to their average latency), then explained_pct = (p99 - after) / p99.
+ */
+static void print_breakdown_p99(FILE *out, double p99, double after)
+{
+	double q = 0, w = 0, k = 0;
+	size_t i, n = 0;
+
+	for (i = 0; i < n_msgs; i++) {
+		if (msgs[i].latency_us < p99)
+			continue;
+		q += msgs[i].queued_us;
+		w += msgs[i].wait_cpu_us;
+		k += msgs[i].kernel_us;
+		n++;
+	}
+	if (n)
+		q /= n, w /= n, k /= n;
+	fprintf(out,
+		",\"breakdown_p99_us\":{\"queued\":%.1f,\"wait_cpu\":%.1f,"
+		"\"kernel\":%.1f}",
+		q, w, k);
+	/* The share of the p99 the fix removes; null without an "after". */
+	fputs(",\"explained_pct\":", out);
+	if (isnan(after) || p99 <= 0)
+		fputs("null", out);
+	else
+		fprintf(out, "%.1f", 100.0 * (p99 - after) / p99);
+}
+
 /* Online CPUs minus `cpu`, as a taskset list ("0-2,4-19"); false if none. */
 static bool other_cpus(int cpu, char *out, size_t len)
 {
@@ -368,6 +400,7 @@ static void print_finding(FILE *out, const struct diag_finding *f,
 	if (f->kind == DIAG_CPU_CONTENTION)
 		fprintf(out, ",\"culprit_ran_us\":%.3f", culprit_ran_us);
 	print_sched_evidence(out, f->kind);
+	print_breakdown_p99(out, f->p99_before_us, after);
 	fputs("},\"fix\":", out);
 
 	if (f->kind == DIAG_CPU_CONTENTION &&
@@ -603,6 +636,7 @@ static int find_slow_consumer(FILE *out)
 		100.0 * queued / latency, queued / n_msgs, best->count,
 		best_us);
 	print_sched_evidence(out, DIAG_SLOW_CONSUMER); /* DI8 (#56) */
+	print_breakdown_p99(out, p99_us(), NAN);       /* DI4 (#52) */
 	fputs("},\"fix\":", out);
 	/* Advice for a code change, not a command (G refuses to run it). */
 	if (best_us >= 1000)
