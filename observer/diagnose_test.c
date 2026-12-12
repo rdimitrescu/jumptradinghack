@@ -76,6 +76,9 @@ int main(void)
 		"\"culprit\":{\"comm\":\"sh\",\"pid\":5121,\"pids\":[5121]}"));
 	CHECK(strstr(out, "\"messages_affected\":100"));
 	CHECK(strstr(out, "\"fix\":\"taskset -a -cp 0-2,4-7 5121\""));
+	/* DI9 (#57): sh's run time is all of the wait. */
+	CHECK(strstr(out, "\"culprit_attributed_pct\":100.0,"
+			  "\"wait_share_pct\":100.0,\"culprit_ran_us\""));
 	/* DI2 (#50): after = p99 without sh's 855 us in each wait. */
 	CHECK(strstr(out, "\"before\":940.000,\"after\":85.000"));
 	CHECK(strstr(out, ",\"explained_pct\":91.0},\"fix\":"));
@@ -259,9 +262,82 @@ int main(void)
 	CHECK(strstr(out, "\"cpu_max\":\"1000 100000\""));
 	CHECK(strstr(out, "\"fix\":\"echo 'max 100000' > "
 			  "/sys/fs/cgroup/user.slice/run-1.scope/cpu.max\""));
-	/* DI2 (#50): after = p99 without the 99000 us no culprit covers. */
-	CHECK(strstr(out, "\"before\":120000.000,\"after\":21000.000"));
-	CHECK(strstr(out, "\"explained_pct\":82.5}"));
+	/*
+	 * DI2 (#50), DI9 (#57): each wait is >= (100000 - 1000) / 2, so the
+	 * message was throttled: the whole 119000 us is the quota's, even
+	 * the 20000 us culprits ran meanwhile (no contention finding).
+	 */
+	CHECK(strstr(out, "\"before\":120000.000,\"after\":1000.000"));
+	CHECK(strstr(out, "\"explained_pct\":99.2}"));
+	CHECK(strstr(out, "\"wait_share_pct\":100.0,\"sched\""));
+	CHECK(!strstr(out, "cpu_contention"));
+
+	/*
+	 * DI9 (#57): quota and neighbour at once. Coverage 40 %, under
+	 * DIAG_MIN_COVERAGE, but sh alone held 35 % of the wait: both causes,
+	 * each with its share of the wait and its own after.
+	 */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice/run-1.scope", "1000 100000", "0-7");
+	add(100, 1100, 1000, 400, 350, 5121, "sh");
+	CHECK(finish() == 2);
+	CHECK(strstr(out, "\"finding\":\"cpu_contention\""));
+	CHECK(strstr(out, "\"finding\":\"cpu_quota_throttling\""));
+	CHECK(strstr(out, "\"culprit_attributed_pct\":40.0,"
+			  "\"wait_share_pct\":35.0,\"culprit_ran_us\""));
+	CHECK(strstr(out, "\"culprit_attributed_pct\":40.0,"
+			  "\"wait_share_pct\":60.0,\"breakdown_p99_us\""));
+	CHECK(strstr(out, "\"before\":1100.000,\"after\":750.000"));
+	CHECK(strstr(out, "\"before\":1100.000,\"after\":500.000"));
+	CHECK(strstr(out, "\"fix\":\"taskset -a -cp 0-2,4-7 5121\""));
+	CHECK(strstr(out, "\"fix\":\"echo 'max 100000' > "
+			  "/sys/fs/cgroup/user.slice/run-1.scope/cpu.max\""));
+
+	/* Same run without a quota: still no guess, no finding. */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(100, 1100, 1000, 400, 350, 5121, "sh");
+	CHECK(finish() == 0);
+
+	/*
+	 * DI9 (#57), the recorded quota+neighbour run: the busy loop ran
+	 * during every throttled period, so coverage is ~1.0, yet only the
+	 * quota explains those waits. sh still made 30 short messages wait.
+	 */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice/run-1.scope", "1000 100000", "0-7");
+	add(70, 99300, 99000, 99000, 98000, 5121, "sh");
+	add(30, 900, 800, 800, 800, 5121, "sh");
+	CHECK(finish() == 1);
+	/* The quota: 6930000 us of 6954000 us. */
+	CHECK(strstr(out, "\"finding\":\"cpu_quota_throttling\""));
+	CHECK(strstr(out, "\"wait_share_pct\":99.7,\"breakdown_p99_us\""));
+	CHECK(strstr(out, "\"before\":99300.000,\"after\":900.000"));
+	/* sh's 30 x 800 us outside them is 0.3 %: no contention finding. */
+	CHECK(!strstr(out, "cpu_contention"));
+
+	/*
+	 * A 50 % quota (throttled from 25000 us) and sh holding 40 % of the
+	 * wait outside the throttled messages: two findings, at coverage 1.0.
+	 */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice/run-1.scope", "50000 100000", "0-7");
+	add(50, 30100, 30000, 30000, 30000, 5121, "sh");
+	add(50, 20100, 20000, 20000, 20000, 5121, "sh");
+	CHECK(finish() == 2);
+	CHECK(strstr(out, "\"finding\":\"cpu_contention\""));
+	CHECK(strstr(out, "\"messages_affected\":50,"));
+	CHECK(strstr(out, "\"wait_share_pct\":40.0,\"culprit_ran_us\":"
+			  "1000000.000"));
+	/* Moving sh leaves the throttled 30100 us messages: no gain. */
+	CHECK(strstr(out, "\"before\":30100.000,\"after\":30100.000"));
+	CHECK(strstr(out, "\"finding\":\"cpu_quota_throttling\""));
+	CHECK(strstr(out, "\"wait_share_pct\":60.0,\"breakdown_p99_us\""));
+	CHECK(strstr(out, "\"before\":30100.000,\"after\":20100.000"));
+	CHECK(diagnose_p99_without_group("sh") == 30100);
+	/* DI5 (#53): the quota buys 10000 us, sh nothing: quota first. */
+	CHECK(strstr(out, "cpu_quota_throttling") <
+	      strstr(out, "cpu_contention"));
 
 	/* Same waits without any quota: nothing explains them -> no finding. */
 	diagnose_start(4242);

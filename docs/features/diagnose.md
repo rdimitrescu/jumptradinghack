@@ -41,11 +41,13 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | `culprit` | `{"comm","pid","pids"}` of the task to move (pid = tgid). Culprits are grouped by `comm` (DI1, #49): `pids` lists every pid seen with that comm (at most 16), `pid` is the first one, kept for older readers. `null` for a quota or a slow consumer: no other task is to blame. |
 | `cgroup` | Quota only: `{"path","cpu_max"}`, the cgroup v2 that holds the quota and its `cpu.max`. |
 | `evidence.messages` | Messages in the run. |
-| `evidence.messages_affected` | Contention: messages where a pid of this comm was the top culprit. Quota: messages with `wait_cpu` ≥ 20 µs. CPU findings only. |
-| `evidence.avg_wait_cpu_us` | Average `wait_cpu` over the affected messages. CPU findings only. |
+| `evidence.messages_affected` | Contention: messages where a pid of this comm was the top culprit (throttled messages left out, DI9). Quota: messages with `wait_cpu` ≥ 20 µs. CPU findings only. |
+| `evidence.avg_wait_cpu_us` | Average `wait_cpu` over the affected messages (for contention, not throttled ones, DI9). CPU findings only. |
 | `evidence.wait_cpu_share_pct` | Σ `wait_cpu` / Σ latency over the run. CPU findings only. |
 | `evidence.culprit_attributed_pct` | Σ `culprits_ran_us` / Σ `wait_cpu`: how much of the waiting A3 put a name on. CPU findings only. |
-| `evidence.culprit_ran_us` | Contention only: the culprit group's run time on the CPU while the consumer waited. |
+| `evidence.wait_share_pct` | DI9 (#57): this finding's share of the run's Σ `wait_cpu`, the part its fix removes (the same cut as `expected_p99_us.after`). Contention: the group's run time outside throttled messages. Quota: the whole wait of throttled messages plus the wait no culprit covers in the others. Not the same key as `wait_cpu_share_pct` (Σ `wait_cpu` / Σ latency). CPU findings only. |
+| `evidence.culprit_ran_us` | Contention only: the culprit group's run time on the CPU while the consumer waited (throttled messages left out, DI9). |
+| `evidence.cpu_stat` | DI9 (#57), quota only: `{"nr_throttled","throttled_usec"}`, the change in the quota cgroup's `cpu.stat` between the first message and the end of the run: the kernel's own count. Left out when the cgroup is gone at the end: a `systemd-run --scope` is removed when the consumer exits, so the launch-mode runs below never had it. A cgroup that outlives the consumer should have it (not verified on a real run). |
 | `evidence.sched` | Only when `--sched` ran (always with `--diagnose`): the run totals (DI6) as raw counters, `{"cpu_percent","voluntary","involuntary","migrations"}`. `cpu_percent` = CPU time / wall time from attach to the last Sample. Quota findings add `quota_pct` = `cpu.max` quota / period, in the same unit (% of one CPU). `slow_consumer` adds `voluntary_per_message` = voluntary / messages. See [Scheduler evidence](#scheduler-evidence-di8-56). |
 | `evidence.breakdown_p99_us` | `{"queued","wait_cpu","kernel"}`: A2's breakdown averaged over the messages at or above the p99 (at least one), in µs. The three add up to those messages' average latency (DI4, #52). The same for every finding of a run. |
 | `evidence.explained_pct` | (`expected_p99_us.before` − `after`) / `before` × 100: the share of the p99 this finding's fix removes. `null` whenever `after` is `null` (DI4, #52). |
@@ -53,7 +55,7 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | `evidence.observer.share_of_latency_pct` | `ns_per_message` / mean message latency of the run × 100: µblame's own share of the latency it reports. |
 | `fix` | A command a person can run, except for `slow_consumer`: there it is advice text for a code change, never a command, and G (`tools/agent_loop.py`) refuses it. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads), one per pid of the group, joined with `; ` (`taskset -a -cp 0-2,4-19 5121; taskset -a -cp 0-2,4-19 5122`). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
 | `expected_p99_us.before` | p99 latency of the run (same rank as the Sample's `p99`). |
-| `expected_p99_us.after` | p99 after the fix, computed by D for **every** finding (DI2, #50; `diagnose_p99_without_group()`, `observer/diagnose.h`), at the same rank as `before`. Contention: each message loses its culprit group's run time inside its `wait_cpu` (the group's comm, all its pids); the same model as B, so it equals B's `p99_after_us` for that group. Quota: each message loses the part of its `wait_cpu` no culprit covers (`wait_cpu` − `culprits_ran_us`, the throttled part). A first-order estimate: nothing else takes the freed CPU time, no queueing effects. `null` for `slow_consumer` (DI7: no per-message model of the syscall time yet) and if no p99 can be computed. |
+| `expected_p99_us.after` | p99 after the fix, computed by D for **every** finding (DI2, #50; `diagnose_p99_without_group()`, `observer/diagnose.h`), at the same rank as `before`. Contention: each message loses its culprit group's run time inside its `wait_cpu` (the group's comm, all its pids); the same model as B, so it equals B's `p99_after_us` for that group. Quota: each message loses the part of its `wait_cpu` no culprit covers (`wait_cpu` − `culprits_ran_us`), or all of it in a throttled message (DI9); contention cuts nothing in a throttled message. A first-order estimate: nothing else takes the freed CPU time, no queueing effects. `null` for `slow_consumer` (DI7: no per-message model of the syscall time yet) and if no p99 can be computed. |
 | `impact` | `{"gain_us","gain_pct","grade"}` (DI5, #53): what the fix buys at the p99. `gain_us` = `before` − `after`, `gain_pct` = `gain_us` / `before` × 100 (equal to `explained_pct`), `grade` = `high` (≥ 50 %), `medium` (10-50 %) or `low` (< 10 %). With no `after` (`slow_consumer`) the numbers are `null` and the grade is `"unknown"`: never invented. Findings print by `gain_us`, highest first, `unknown` last. See [Impact grade and order](#impact-grade-and-order-di5-53). |
 | `confidence` | Always `"estimate"`. Nothing is applied automatically; G re-runs the observer to check the fix. |
 
@@ -86,6 +88,13 @@ scenarios (`results/scenarios/`, F #14):
    **`cpu_quota_throttling`**. If no quota is found either, nothing explains the
    wait. D then prints a note on stderr and no finding, so it never guesses a
    cause.
+4. **Quota and neighbour at once** (DI9, #57, [below](#quota-and-noisy-neighbour-at-once-di9-57)).
+   With a quota, a message whose `wait_cpu` is at least half of (period −
+   quota) was throttled. Throttled messages are left out of every culprit
+   group and their whole wait counts for the quota. If they hold ≥ 20 % of the
+   wait (even at coverage ≥ 50 %), or coverage is under 50 %, the run gets
+   `cpu_quota_throttling` and also a `cpu_contention` for each group that
+   still ran ≥ 20 % of the run's wait in the other messages.
 
 The 50 % split follows the scenarios' finding (#14): in a quota run, A3 still
 names whatever ran on the core (`claude`, `orca-ide`), so a name alone would
@@ -567,6 +576,74 @@ above, both from before DI1), are `medium`. So the grade says how much of the
 tail this one fix explains. It does not say how bad the neighbour is. The TUI
 (#61) shows the grade as a badge (`HIGH −93% p99` for run 1).
 
+## Quota and noisy neighbour at once (DI9, #57)
+
+`scenarios/run.sh quota+neighbour` starts the consumer in a `systemd-run
+--scope` with `CPUQuota=1%`, pinned with `taskset -c $CPU`, next to two busy
+loops pinned to the same CPU (`stress-ng --cpu 2` when it is installed, two
+`sh -c 'while :; do :; done'` otherwise; `neighbour` uses the same fallback).
+`OUT_DIR` sends the output elsewhere while testing.
+
+**Coverage does not drop as the plan assumed.** The plan expected the mix to
+fall between the two rules (24-50 % covered). On real runs it is ~1.0: while
+the consumer's scope is throttled the busy loops run on that CPU, and A3
+credits them with the whole throttled period. With rule 2 alone, the throttled
+runs got one `cpu_contention` for `sh` and no quota finding, so the agent
+would move the loops and still wait ~99 ms. So the rule uses the size of each
+wait, not coverage: with a 1 % quota of a 100 ms period, CFS throttling holds a
+message for ~99 ms, while the two busy loops alone delayed it 0.08-1.4 ms in
+these runs. The cut is half of (period − quota), 49.5 ms here.
+
+Runs: market-data/unix on CPU 17, `FLAGS="--culprit --diagnose --sched"`,
+concurrent with other agents' workloads on the 20-CPU machine. The 1 % quota
+throttles only sometimes (the market-data consumer rarely uses 1 ms of CPU in a
+100 ms period):
+
+| Scenario | Tries | Throttled | Throttled runs: coverage, avg `wait_cpu` | Findings |
+| --- | ---: | ---: | --- | --- |
+| quota+neighbour, old D | 6 | 2 | 0.97-0.98, 97-98 ms | `cpu_contention` (`sh`) only |
+| quota+neighbour, DI9 | 24 | 3 | 0.93-1.00, 97.5-98.4 ms | `cpu_quota_throttling` only (`wait_share_pct` 100.0) |
+| quota+neighbour, `QUOTA=5%` | 5 | 0 | – | `cpu_contention` (`sh`) |
+| neighbour, DI9 | 1 | – | 1.00, 0.45 ms | `cpu_contention` (`sh`), as before |
+| quota, DI9 | 6 | 4 | 0.01-0.03, 10-99 ms | `cpu_quota_throttling`, as before |
+
+So at 1 % it throttled in 5 of 30 tries in all. Unthrottled quota+neighbour
+runs are plain neighbour runs and get the `cpu_contention` finding alone. In
+each throttled DI9 run, 99 of 100 messages waited past the cut. In the recorded
+one, `sh` was the top culprit of the one other message (0.48 ms of 9.7 s of
+wait), far under 20 %, so the quota is the only finding: lifting it takes the
+p99 from 98.7 ms to 0.34 ms, while moving the loops would leave it.
+Both findings appear together when the neighbour also delays the unthrottled
+messages by ≥ 20 % of the wait; `observer/diagnose_test.c` checks that case (a
+50 % quota: quota 60 %, `sh` 40 %, each with its own `after`) and the low-coverage
+one (quota 60 %, `sh` 35 %). The real runs never produced it: at 1 % nearly
+every message is throttled, at 5 % none was. `cpu_stat` was never present in
+these launch-mode runs: the scope was gone by the end of the run.
+
+Recorded in `results/scenarios/quota-neighbour-market-data-unix.json` (the
+throttled run):
+
+```json
+{"event":"finding","finding":"cpu_quota_throttling","target_pid":778894,"cpu":17,"culprit":null,
+ "cgroup":{"path":"/user.slice/user-1000.slice/user@1000.service/app.slice/run-p778894-i796095.scope","cpu_max":"1000 100000"},
+ "evidence":{"messages":100,"messages_affected":100,"avg_wait_cpu_us":97466.071,
+             "wait_cpu_share_pct":99.8,"culprit_attributed_pct":96.9,"wait_share_pct":100.0,
+             "sched":{"cpu_percent":2.1,"voluntary":16,"involuntary":10,"migrations":10,"quota_pct":1.0},
+             "breakdown_p99_us":{"queued":338.5,"wait_cpu":98393.1,"kernel":1.0},"explained_pct":99.7,
+             "observer":{"ns_per_message":53602.8,"share_of_latency_pct":0.055}},
+ "fix":"echo 'max 100000' > /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-p778894-i796095.scope/cpu.max",
+ "expected_p99_us":{"before":98731.904,"after":340.733},
+ "impact":{"gain_us":98391.2,"gain_pct":99.7,"grade":"high"},"confidence":"estimate"}
+```
+
+`culprit_attributed_pct` is 96.9, but the finding is the quota, not `sh`.
+Without the rule, µblame blamed the neighbour, whose removal would not fix the
+wait.
+
+A quota-only run changes in one way: a throttled message now loses its whole
+`wait_cpu` in the quota's `after`, not only the part no culprit covers (the unit
+case: 21,000 → 1,000 µs). The set of findings is unchanged.
+
 ## What it shows
 
 - **It names the slow syscall by itself (DI7).** In io-intensive, µblame now
@@ -600,6 +677,10 @@ tail this one fix explains. It does not say how bad the neighbour is. The TUI
   that is slow in plain CPU work (no slow syscall) gets no `slow_consumer`
   finding.
 - A quota on a cgroup v1 hierarchy is not read (v2 only).
+- DI9's throttle cut is half of (period − quota). With a quota close to one
+  CPU it gets small (5 ms at 90 %; the recorded stress-ng neighbour averaged
+  5.8 ms), so heavy contention under a high quota would be called
+  throttling. A quota of one CPU or more turns the rule off.
 - A culprit group lists at most 16 pids; more pids of one comm are summed but
   not named (nor moved by the fix). Grouping is by comm only, not by cgroup or
   parent: two unrelated processes with one name form one group.

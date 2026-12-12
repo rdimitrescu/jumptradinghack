@@ -14,6 +14,17 @@
  *   3. Under it, the CPU was mostly free while the consumer was runnable: if
  *      its cgroup (or an ancestor) has a cpu.max quota -> cpu_quota_throttling.
  *      With no quota either, nothing is reported (stderr note only).
+ *   5. Quota and neighbour at once (DI9, #57). A message that waited at least
+ *      half of (period - quota) was throttled: a neighbour on the same CPU
+ *      runs then, so A3 credits it with the wait (coverage ~1.0 in the
+ *      recorded run), but moving it would not shorten that wait. With a
+ *      quota, throttled messages are left out of every culprit group and
+ *      their whole wait counts for the quota. If they hold >=
+ *      DIAG_MIN_CULPRIT_SHARE of the wait, or coverage is low, the run gets
+ *      cpu_quota_throttling plus a cpu_contention for each group that still
+ *      ran >= DIAG_MIN_CULPRIT_SHARE of the wait in the other messages.
+ *      Each CPU finding carries evidence.wait_share_pct: the share of the
+ *      run's wait_cpu its fix removes (the same cut as its "after").
  *   4. expected_p99_us.after (DI2, #50): diagnose_p99_without_group(), the
  *      culprit group's run time (contention) or the wait no culprit covers
  *      (quota) taken out of every message.
@@ -58,6 +69,24 @@ static bool sys_read;	      /* cgroup and CPU list read */
 static char cg_path[512];     /* the cgroup that holds the quota */
 static char cg_cpu_max[64];   /* its cpu.max, "" = no quota found */
 static char online[256] = ""; /* /sys/devices/system/cpu/online */
+/* DI9 (#57): the quota cgroup's cpu.stat at the first message. */
+static bool have_cpu_stat;
+static double throttle_us = INFINITY; /* see set_throttle_us() */
+static unsigned long long nr_throttled0, throttled_usec0;
+
+/*
+ * The wait from which a message counts as throttled: half of
+ * (period - quota) of cg_cpu_max; INFINITY without a quota.
+ */
+static void set_throttle_us(void)
+{
+	double quota, period;
+
+	throttle_us = INFINITY;
+	if (sscanf(cg_cpu_max, "%lf %lf", &quota, &period) == 2 &&
+	    period > quota)
+		throttle_us = (period - quota) / 2;
+}
 
 void diagnose_start(pid_t target_pid)
 {
@@ -66,6 +95,8 @@ void diagnose_start(pid_t target_pid)
 	n_dropped = 0;
 	sys_read = false;
 	cg_path[0] = cg_cpu_max[0] = online[0] = 0;
+	have_cpu_stat = false;
+	set_throttle_us();
 	diagnose_set_sched_totals(NULL); /* DI6 (#54) */
 	diagnose_set_syscall_totals(NULL, 0);
 	diagnose_set_observer_cost(0, 0); /* DI10 (#58) */
@@ -83,6 +114,25 @@ static bool read_line(const char *path, char *buf, size_t len)
 	if (ok)
 		buf[strcspn(buf, "\n")] = 0;
 	return ok;
+}
+
+/* nr_throttled and throttled_usec from cg_path's cpu.stat; false if gone. */
+static bool read_cpu_stat(unsigned long long *nr, unsigned long long *usec)
+{
+	char path[640], line[128];
+	int got = 0;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "/sys/fs/cgroup%s/cpu.stat", cg_path);
+	f = fopen(path, "r");
+	if (!f)
+		return false;
+	while (fgets(line, sizeof(line), f)) {
+		got += sscanf(line, "nr_throttled %llu", nr) == 1;
+		got += sscanf(line, "throttled_usec %llu", usec) == 1;
+	}
+	fclose(f);
+	return got == 2;
 }
 
 /*
@@ -128,6 +178,9 @@ static void read_system(void)
 		    strncmp(max, "max", 3)) {
 			snprintf(cg_path, sizeof(cg_path), "%s", buf);
 			snprintf(cg_cpu_max, sizeof(cg_cpu_max), "%s", max);
+			set_throttle_us();
+			have_cpu_stat =
+				read_cpu_stat(&nr_throttled0, &throttled_usec0);
 			return;
 		}
 		slash = strrchr(buf, '/');
@@ -145,6 +198,7 @@ void diagnose_set_system(const char *cgroup, const char *cpu_max,
 	if (cpu_max)
 		snprintf(cg_cpu_max, sizeof(cg_cpu_max), "%s",
 			 strncmp(cpu_max, "max", 3) ? cpu_max : "");
+	set_throttle_us();
 	if (online_cpus)
 		snprintf(online, sizeof(online), "%s", online_cpus);
 }
@@ -185,7 +239,11 @@ static double cut_us(const struct diag_msg *m, const char *comm)
 	double cut;
 
 	if (!comm)
-		cut = m->wait_cpu_us - m->culprits_ran_us;
+		cut = m->wait_cpu_us >= throttle_us /* DI9 (#57) */
+			      ? m->wait_cpu_us
+			      : m->wait_cpu_us - m->culprits_ran_us;
+	else if (m->wait_cpu_us >= throttle_us)
+		return 0; /* throttled: moving the culprit does not help */
 	else if (!m->culprit_ran_us || m->culprit_pid == target ||
 		 m->culprit_pid == getpid() ||
 		 strncmp(m->culprit_comm, comm, DIAG_COMM_LEN - 1))
@@ -321,6 +379,7 @@ static void print_json_str(FILE *out, const char *s, size_t max)
 
 struct run_totals {
 	double wait_us, latency_us, culprits_us;
+	double throttled_us; /* DI9 (#57): wait in throttled messages */
 };
 
 /* DI5 (#53): each printed finding's gain_us, in print order; NAN = unknown. */
@@ -434,7 +493,10 @@ struct culprit_acc {
 	unsigned long long messages;
 };
 
-/* g: the contention finding's group (all its pids), NULL for a quota. */
+/*
+ * g: the contention finding's group (all its pids), NULL for a quota.
+ * culprit_ran_us: the group's run time, or the wait no culprit covers.
+ */
 static void print_finding(FILE *out, const struct diag_finding *f,
 			  const struct run_totals *t, double culprit_ran_us,
 			  double after, const struct culprit_acc *g)
@@ -475,8 +537,19 @@ static void print_finding(FILE *out, const struct diag_finding *f,
 		n_msgs, f->messages_affected, f->avg_wait_cpu_us,
 		t->latency_us ? 100.0 * t->wait_us / t->latency_us : 0.0,
 		t->wait_us ? 100.0 * t->culprits_us / t->wait_us : 0.0);
+	fprintf(out, ",\"wait_share_pct\":%.1f", /* DI9 (#57) */
+		t->wait_us ? 100.0 * culprit_ran_us / t->wait_us : 0.0);
 	if (f->kind == DIAG_CPU_CONTENTION)
 		fprintf(out, ",\"culprit_ran_us\":%.3f", culprit_ran_us);
+	if (f->kind == DIAG_CPU_QUOTA_THROTTLING && have_cpu_stat) {
+		unsigned long long nr, usec; /* DI9 (#57), kernel's own count */
+
+		if (read_cpu_stat(&nr, &usec))
+			fprintf(out,
+				",\"cpu_stat\":{\"nr_throttled\":%llu,"
+				"\"throttled_usec\":%llu}",
+				nr - nr_throttled0, usec - throttled_usec0);
+	}
 	print_sched_evidence(out, f->kind);
 	print_breakdown_p99(out, f->p99_before_us, after);
 	print_observer(out, t->latency_us); /* DI10 (#58) */
@@ -560,8 +633,8 @@ static int find_contention(FILE *out, const struct run_totals *t)
 		const struct diag_msg *m = &msgs[i];
 
 		if (!m->culprit_ran_us || m->culprit_pid == target ||
-		    m->culprit_pid == self)
-			continue;
+		    m->culprit_pid == self || !cut_us(m, m->culprit_comm))
+			continue; /* cut_us(): not when throttled (DI9) */
 		for (j = 0; j < n_acc && strncmp(acc[j].comm, m->culprit_comm,
 						 DIAG_COMM_LEN - 1);
 		     j++)
@@ -614,7 +687,7 @@ static int find_quota(FILE *out, const struct run_totals *t)
 		.target_pid = target,
 		.p99_before_us = p99_us(),
 	};
-	double wait = 0;
+	double wait = 0, uncovered = 0;
 	size_t i;
 
 	if (!cg_cpu_max[0]) {
@@ -625,15 +698,18 @@ static int find_quota(FILE *out, const struct run_totals *t)
 			t->wait_us ? 100.0 * t->culprits_us / t->wait_us : 0.0);
 		return 0;
 	}
-	for (i = 0; i < n_msgs; i++)
+	for (i = 0; i < n_msgs; i++) {
 		if (msgs[i].wait_cpu_us >= DIAG_MIN_AVG_WAIT_US) {
 			f.messages_affected++;
 			wait += msgs[i].wait_cpu_us;
 		}
+		uncovered += cut_us(&msgs[i], NULL);
+	}
 	f.avg_wait_cpu_us =
 		f.messages_affected ? wait / f.messages_affected : 0;
 	f.cpu = mode_cpu(NULL);
-	print_finding(out, &f, t, 0, diagnose_p99_without_group(NULL), NULL);
+	print_finding(out, &f, t, uncovered, diagnose_p99_without_group(NULL),
+		      NULL);
 	return 1;
 }
 
@@ -797,6 +873,8 @@ int diagnose_finish(FILE *out)
 		t.wait_us += msgs[i].wait_cpu_us;
 		t.latency_us += msgs[i].latency_us;
 		t.culprits_us += msgs[i].culprits_ran_us;
+		if (msgs[i].wait_cpu_us >= throttle_us)
+			t.throttled_us += msgs[i].wait_cpu_us;
 	}
 	if (n_dropped)
 		fprintf(stderr,
@@ -809,11 +887,14 @@ int diagnose_finish(FILE *out)
 	    t.wait_us / n_msgs < DIAG_MIN_AVG_WAIT_US ||
 	    t.wait_us < DIAG_MIN_WAIT_SHARE * t.latency_us)
 		found = 0; /* the consumer did not wait for a CPU */
-	else if (t.culprits_us >= DIAG_MIN_COVERAGE * t.wait_us)
+	else if (t.culprits_us >= DIAG_MIN_COVERAGE * t.wait_us &&
+		 t.throttled_us < DIAG_MIN_CULPRIT_SHARE * t.wait_us)
 		found = find_contention(w, &t);
+	else if (cg_cpu_max[0]) /* DI9 (#57): a neighbour may add to a quota */
+		found = find_contention(w, &t) + find_quota(w, &t);
 	else
-		found = find_quota(w, &t);
-	found += find_slow_consumer(w); /* DI7 (#55), independent of CPU */
+		found = find_quota(w, &t); /* stderr note, no finding */
+	found += find_slow_consumer(w);	   /* DI7 (#55), independent of CPU */
 	if (mem) {
 		fclose(mem); /* sets buf and len */
 		print_sorted(out, buf, len);

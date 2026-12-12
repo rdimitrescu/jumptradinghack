@@ -3,28 +3,31 @@
 # interference, observed with µblame. Workloads are not modified: the consumer
 # is wrapped (taskset / systemd-run --user --scope) when the observer launches it.
 #
-# Usage: scenarios/run.sh <baseline|neighbour|quota|memory> [workload] [ipc]
+# Usage: scenarios/run.sh <baseline|neighbour|quota|quota+neighbour|memory> [workload] [ipc]
 #   baseline   no interference
 #   neighbour  consumer pinned to one CPU, stress-ng --cpu 2 pinned to the same CPU
+#              (two pinned shell busy loops when stress-ng is not installed)
 #   quota      consumer in a cgroup with CPUQuota (default 1%)
+#   quota+neighbour  both at once (DI9, #57): CPUQuota and the neighbour's CPU
 #   memory     consumer in a cgroup with MemoryMax (default 6M), no swap
 # Defaults: market-data unix (io-intensive unix for memory).
-# Output: results/scenarios/<scenario>-<workload>-<ipc>.json
+# Output: results/scenarios/<scenario>-<workload>-<ipc>.json ('+' becomes '-')
 #
 # Environment: CPU (neighbour core, default: last CPU), QUOTA (e.g. 5%),
-# MEMORY (e.g. 16M), FLAGS (observer flags, default: --culprit).
+# MEMORY (e.g. 16M), FLAGS (observer flags, default: --culprit),
+# OUT_DIR (default: results/scenarios).
 
 set -euo pipefail
 
 usage() {
-	echo "Usage: $0 <baseline|neighbour|quota|memory> [market-data|io-intensive] [unix|net]" >&2
+	echo "Usage: $0 <baseline|neighbour|quota|quota+neighbour|memory> [market-data|io-intensive] [unix|net]" >&2
 	exit 1
 }
 
 [ $# -ge 1 ] || usage
 scenario=$1
 case $scenario in
-baseline | neighbour | quota) default_workload=market-data ;;
+baseline | neighbour | quota | quota+neighbour) default_workload=market-data ;;
 memory) default_workload=io-intensive ;;
 *) usage ;;
 esac
@@ -48,8 +51,8 @@ bazel build //observer //"$workload":all >/dev/null 2>&1
 
 bin=$root/bazel-bin
 observer=$bin/observer/observer
-out_dir=$root/results/scenarios
-out=$out_dir/$scenario-$workload-$ipc.json
+out_dir=${OUT_DIR:-$root/results/scenarios}
+out=$out_dir/${scenario/+/-}-$workload-$ipc.json
 mkdir -p "$out_dir"
 
 # The observer runs as root through `sudo -n` (never prompts): without a
@@ -78,6 +81,7 @@ wrap=()
 case $scenario in
 neighbour) wrap=(taskset -c "$cpu") ;;
 quota) wrap=("${user_scope[@]}" -p "CPUQuota=$quota") ;;
+quota+neighbour) wrap=("${user_scope[@]}" -p "CPUQuota=$quota" taskset -c "$cpu") ;;
 memory) wrap=("${user_scope[@]}" -p "MemoryMax=$memory" -p MemorySwapMax=0) ;;
 esac
 
@@ -90,9 +94,16 @@ trap cleanup EXIT
 
 cd "$root/$workload/$dir"
 
-if [ "$scenario" = neighbour ]; then
-	stress-ng --cpu 2 --taskset "$cpu" --timeout 120s --quiet &
-	pids+=("$!")
+if [ "$scenario" = neighbour ] || [ "$scenario" = quota+neighbour ]; then
+	if command -v stress-ng >/dev/null; then
+		stress-ng --cpu 2 --taskset "$cpu" --timeout 120s --quiet &
+		pids+=("$!")
+	else # two busy loops, as stress-ng --cpu 2
+		for _ in 1 2; do
+			taskset -c "$cpu" sh -c 'while :; do :; done' &
+			pids+=("$!")
+		done
+	fi
 	sleep 0.5
 fi
 
