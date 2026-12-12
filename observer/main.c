@@ -4,6 +4,8 @@
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,13 +18,30 @@
 #include <bpf/libbpf.h>
 
 #include "blame_api.h"
+#include "cli.h"
 #include "observer.h"
 #include "observer.skel.h"
 #include "stats.h"
 
-#define SAMPLE_INTERVAL_MS 1000
-
 static volatile sig_atomic_t stopping;
+static struct cli_opts opts;
+static bool blame_on; /* message features loaded (A1/A2) */
+
+static int libbpf_print(enum libbpf_print_level level, const char *fmt,
+			va_list args)
+{
+	if (level == LIBBPF_DEBUG && opts.verbosity < 1)
+		return 0;
+	if (level == LIBBPF_INFO && opts.verbosity < 0)
+		return 0;
+	return vfprintf(stderr, fmt, args);
+}
+
+#define info(...)                                     \
+	do {                                          \
+		if (opts.verbosity >= 0)              \
+			fprintf(stderr, __VA_ARGS__); \
+	} while (0)
 
 static void on_signal(int sign)
 {
@@ -108,16 +127,6 @@ static pid_t spawn_stopped(char **argv)
 	return child;
 }
 
-static void usage(const char *prog)
-{
-	fprintf(stderr,
-		"Usage: %s PID\n"
-		"       %s -- COMMAND [ARGS...]\n"
-		"The second form starts COMMAND and observes it from its first "
-		"syscall.\n",
-		prog, prog);
-}
-
 static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 		       int ncpus, struct syscall_stats *total)
 {
@@ -140,7 +149,8 @@ static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 static void print_sample(pid_t pid, const struct syscall_stats *s)
 {
 	stats_print_json_keys(stdout, (long long)time(NULL), pid, s);
-	blame_print_keys(); /* A1 keys, appended after the required ones */
+	if (blame_on)
+		blame_print_keys(); /* A1/A2 keys, after the required ones */
 	printf("}\n");
 	fflush(stdout);
 }
@@ -159,12 +169,12 @@ static long long now_ms(void)
  */
 static int wait_target_exit(int pidfd)
 {
-	long long deadline = now_ms() + SAMPLE_INTERVAL_MS;
+	long long deadline = now_ms() + opts.interval_ms;
 	struct pollfd pfd[2] = {
 		{.fd = pidfd, .events = POLLIN},
 		{.fd = blame_fd(), .events = POLLIN},
 	};
-	int nfds = pfd[1].fd >= 0 ? 2 : 1;
+	int nfds = blame_on && pfd[1].fd >= 0 ? 2 : 1;
 	long long left;
 	int n;
 
@@ -175,7 +185,8 @@ static int wait_target_exit(int pidfd)
 		if (nfds == 2 && (pfd[1].revents & POLLIN))
 			blame_consume();
 		if (pfd[0].revents & POLLIN) {
-			blame_consume();
+			if (blame_on)
+				blame_consume();
 			return 1;
 		}
 	}
@@ -212,14 +223,37 @@ int main(int argc, char **argv)
 	pid_t pid;
 	int err;
 
-	if (argc >= 3 && !strcmp(argv[1], "--")) {
-		child = spawn_stopped(&argv[2]);
+	long long stop_at = 0;
+
+	switch (cli_parse(argc, argv, &opts, stderr)) {
+	case CLI_HELP:
+		cli_usage(stdout, argv[0]);
+		return 0;
+	case CLI_ERROR:
+		return 2;
+	case CLI_OK:
+		break;
+	}
+	libbpf_set_print(libbpf_print);
+	if (opts.outfile && !freopen(opts.outfile, "w", stdout)) {
+		fprintf(stderr, "Cannot open %s: %s\n", opts.outfile,
+			strerror(errno));
+		return 1;
+	}
+	if (opts.cost || opts.diagnose || opts.rank)
+		info("Note: --cost, --diagnose and --rank are not built yet; "
+		     "ignored\n");
+	if (opts.culprit)
+		info("Note: --culprit is not built yet; showing the "
+		     "breakdown\n");
+
+	if (opts.cmd) {
+		child = spawn_stopped(opts.cmd);
 		if (child < 0)
 			return 1;
 		pid = child;
-	} else if (argc != 2 || parse_pid(argv[1], &pid)) {
-		usage(argv[0]);
-		return 1;
+	} else {
+		pid = opts.pid;
 	}
 
 	ncpus = libbpf_num_possible_cpus();
@@ -260,10 +294,23 @@ int main(int argc, char **argv)
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
-	if (blame_open(pid))
-		fprintf(stderr, "Per-message latency (A1) unavailable; "
-				"continuing with syscall stats only\n");
+	if (opts.latency) {
+		struct blame_cfg bc = {
+			.breakdown = opts.breakdown,
+			.slower_than_us = opts.slower_than_us,
+		};
+
+		memcpy(bc.symbol, opts.symbol, sizeof(bc.symbol));
+		blame_configure(&bc);
+		blame_on = !blame_open(pid);
+		if (!blame_on)
+			fprintf(stderr, "Per-message latency unavailable; "
+					"continuing with syscall stats only\n");
+	}
+	/* run.sh waits for this line, so it is printed even with -q. */
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+	if (opts.duration_ms)
+		stop_at = now_ms() + opts.duration_ms;
 	if (child > 0 && kill(child, SIGCONT)) {
 		perror("resume workload");
 		goto out;
@@ -278,13 +325,17 @@ int main(int argc, char **argv)
 		}
 		if (stopping)
 			break; /* don't emit a partial interval */
+		if (stop_at && now_ms() >= stop_at)
+			stopping = 1; /* emit this Sample, then stop */
 
 		if (emit_sample(skel->maps.stats, percpu, ncpus, &prev, pid))
 			goto out;
 		if (err) {
-			fprintf(stderr, "PID %d exited.\n", pid);
+			info("PID %d exited.\n", pid);
 			break;
 		}
+		if (stopping)
+			break;
 	}
 	ret = 0;
 

@@ -81,9 +81,41 @@ cc_binary(
     linkopts = ["-lbpf"],
     deps = [
         ":blame_skel",
+        ":cli",
         ":observer_skel",
         ":stats",
     ],
+)
+
+# µblame (#47): the product name for the same binary.
+# run.sh and the sudoers rule keep using bazel-bin/observer/observer.
+alias(
+    name = "ublame",
+    actual = ":observer",
+)
+
+cc_library(
+    name = "cli",
+    srcs = ["cli.c"],
+    hdrs = ["cli.h"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+)
+
+cc_test(
+    name = "cli_test",
+    size = "small",
+    srcs = [
+        "cli_test.c",
+        "test_check.h",
+    ],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    deps = [":cli"],
 )
 
 # T2 (#45): pure user-side helpers, unit-tested without BPF or root.

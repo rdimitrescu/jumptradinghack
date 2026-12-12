@@ -2,6 +2,7 @@
  * A1 user side: loads blame.bpf.c, prints one event line per message and
  * appends per-Interval message keys to the Sample line.
  */
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,7 @@
 #define LAT_BUCKETS 18
 
 static struct blame_bpf *skel;
+static struct blame_cfg cfg;
 static struct ring_buffer *rb;
 static int ncpus;
 static __u64 prev_counters[BLAME_NR_COUNTERS];
@@ -27,22 +29,18 @@ static __u64 lat_hist[LAT_BUCKETS];
 /* A2: per-Interval sums of the breakdown. */
 static __u64 sum_queued, sum_wait_cpu, sum_kernel, n_truncated;
 
-static int on_event(void *ctx, void *data, size_t size)
+/* Per-Interval aggregates count every message, whatever the filters. */
+static void account(const struct msg_event *e)
 {
-	const struct msg_event *e = data;
 	__u64 us = e->latency_ns / 1000;
 	int b = 0;
-
-	(void)ctx;
-	if (size < sizeof(*e))
-		return 0;
 
 	if (lat_len == lat_cap) {
 		size_t cap = lat_cap ? lat_cap * 2 : 4096;
 		__u64 *n = realloc(lat, cap * sizeof(*lat));
 
 		if (!n)
-			return 0;
+			return;
 		lat = n;
 		lat_cap = cap;
 	}
@@ -56,16 +54,46 @@ static int on_event(void *ctx, void *data, size_t size)
 	sum_wait_cpu += e->wait_cpu_ns;
 	sum_kernel += e->kernel_ns;
 	n_truncated += e->truncated != 0;
+}
+
+static bool passes_filters(const struct msg_event *e)
+{
+	if (cfg.slower_than_us > 0 &&
+	    e->latency_ns / 1000.0 < cfg.slower_than_us)
+		return false;
+	if (cfg.symbol[0] && strcmp(cfg.symbol, e->symbol))
+		return false;
+	return true;
+}
+
+static int on_event(void *ctx, void *data, size_t size)
+{
+	const struct msg_event *e = data;
+
+	(void)ctx;
+	if (size < sizeof(*e))
+		return 0;
+	account(e);
+	if (!passes_filters(e))
+		return 0;
 
 	printf("{\"event\":\"message\",\"ts_ns\":%llu,\"tid\":%u,\"cpu\":%u,"
-	       "\"symbol\":\"%s\",\"price\":%u,\"latency_us\":%.3f,"
-	       "\"queued_us\":%.3f,\"wait_cpu_us\":%.3f,\"kernel_us\":%.3f%s}"
-	       "\n",
+	       "\"symbol\":\"%s\",\"price\":%u,\"latency_us\":%.3f",
 	       (unsigned long long)e->now_ns, e->tid, e->cpu, e->symbol,
-	       e->price, e->latency_ns / 1000.0, e->queued_ns / 1000.0,
-	       e->wait_cpu_ns / 1000.0, e->kernel_ns / 1000.0,
-	       e->truncated ? ",\"wait_cpu_lower_bound\":true" : "");
+	       e->price, e->latency_ns / 1000.0);
+	if (cfg.breakdown)
+		printf(",\"queued_us\":%.3f,\"wait_cpu_us\":%.3f,"
+		       "\"kernel_us\":%.3f%s",
+		       e->queued_ns / 1000.0, e->wait_cpu_ns / 1000.0,
+		       e->kernel_ns / 1000.0,
+		       e->truncated ? ",\"wait_cpu_lower_bound\":true" : "");
+	printf("}\n");
 	return 0;
+}
+
+void blame_configure(const struct blame_cfg *c)
+{
+	cfg = *c;
 }
 
 int blame_open(pid_t pid)
@@ -158,7 +186,7 @@ void blame_print_keys(void)
 	       ",\"p999\":%.3f,\"max\":%.3f}",
 	       pct_us(0.50), pct_us(0.99), pct_us(0.999),
 	       lat_len ? lat[lat_len - 1] / 1000.0 : 0.0);
-	if (lat_len)
+	if (cfg.breakdown && lat_len)
 		printf(",\"breakdown_avg_us\":{\"queued\":%.3f,\"wait_cpu\":%."
 		       "3f"
 		       ",\"kernel\":%.3f},\"breakdown_truncated\":%llu",
@@ -166,7 +194,7 @@ void blame_print_keys(void)
 		       sum_wait_cpu / 1000.0 / lat_len,
 		       sum_kernel / 1000.0 / lat_len,
 		       (unsigned long long)n_truncated);
-	else
+	else if (cfg.breakdown)
 		printf(",\"breakdown_avg_us\":{\"queued\":0,\"wait_cpu\":0"
 		       ",\"kernel\":0},\"breakdown_truncated\":0");
 	printf(",\"message_latency_hist\":[");

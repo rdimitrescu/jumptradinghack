@@ -2,7 +2,18 @@
 #ifndef BLAME_API_H
 #define BLAME_API_H
 
+#include <stdbool.h>
 #include <sys/types.h>
+
+/* What to print (from the CLI, #47). Filters only drop message event lines. */
+struct blame_cfg {
+	bool breakdown;	       /* A2 keys in events and Samples */
+	double slower_than_us; /* 0 = all messages */
+	char symbol[8];	       /* "" = all symbols */
+};
+
+/* Call before blame_open(); defaults: no breakdown, no filters. */
+void blame_configure(const struct blame_cfg *cfg);
 
 /* Load and attach for `pid`; 0 on success. Failure is not fatal for main.c. */
 int blame_open(pid_t pid);
