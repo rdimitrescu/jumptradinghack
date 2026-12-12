@@ -19,8 +19,10 @@ ublame PID                         (assignment form, used by run.sh)
 | Output | `--tui` (live view instead of JSON, see below), `-i/--interval T` (default 1s), `-d/--duration T`, `-o/--output FILE`, `-q/--quiet`, `-v/--verbose`, `-h/--help` |
 
 Flags imply what they need: `--culprit` → `--breakdown` → `--latency`; a filter
-turns on `--latency`. `--cost`, `--diagnose`, `--rank` and `--culprit` are
-accepted and reported as "not built yet" until their features land.
+turns on `--latency`. `--rank` → `--culprit`. `--diagnose` → `--rank`, `--culprit`,
+`--breakdown`, `--latency`, plus `--sched` and `--per-syscall` (run totals as D's
+`evidence.sched` and `wait_share_pct`, DI6 #54) and `--cost` (`evidence.observer`,
+DI10 #58). With no feature flag but `--tui`, everything is on, as with `--all`.
 
 ## Rules it keeps
 

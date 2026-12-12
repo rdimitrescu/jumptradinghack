@@ -13,14 +13,17 @@ were gone?** At the end of the run it prints one line:
            "p99_after_us":118.240,"gain_us":450.649,"gain_pct":79.2}]}
 ```
 
+(Recorded before DI1, #49. Since then each culprit also ends with
+`"pids":[...]`, after `messages`.)
+
 | Key | Meaning |
 | --- | ------- |
 | `scope` | `run`: every message of the run (not reset per Interval). |
 | `confidence` | Always `estimate`: nothing was changed, the number is computed. |
 | `messages`, `p99_us` | Messages seen and their measured p99 (same index rule as the Sample's `message_latency_us.p99`). |
 | `fixes` | Up to 5, best first (lowest `p99_after_us`). A run with no culprit has `"fixes":[]`. |
-| `fix` | The action: `isolate CPU <cpu> from <comm> (pid <pid>)`. |
-| `culprit` | The culprit (A3), grouped by pid and CPU: total `ran_us` inside the consumer's `wait_cpu` and the number of `messages` it delayed. |
+| `fix` | The action: `isolate CPU <cpu> from <comm> (pid <pid>)`, or `(pids <p1>, <p2>, ...)` when the group has several. |
+| `culprit` | The culprit (A3), grouped by command (`comm`) and CPU since DI1 (#49): `pid` is the first pid seen, `pids` lists all of them (at most 16), `ran_us` is their total run time inside the consumer's `wait_cpu`, `messages` the number of messages the group delayed. Different comms are never merged. |
 | `p99_after_us` | p99 with that culprit's contribution removed. |
 | `gain_us`, `gain_pct` | `p99_us - p99_after_us`, and as a % of `p99_us`. |
 
@@ -34,10 +37,13 @@ separate event line printed after the last Sample.
 
 `observer/rank.c` keeps, for every message of the run, its latency and its A3
 culprit with that culprit's run time inside the message's `wait_cpu`
-(`culprit.ran_us`). For each of the 16 culprits with the most run time:
+(`culprit.ran_us`). Culprits are grouped by comm: `stress-ng --cpu 2` is two
+workers with one name, and removing one of them leaves the other on the CPU, so
+the group is ranked (and moved, by D's fix) as one. For each of the 16 culprit
+groups with the most run time:
 
 1. counterfactual latency of each message = `latency - contribution`, where
-   `contribution` is the culprit's `ran_us` for the messages it delayed and 0
+   `contribution` is the group's `ran_us` for the messages it delayed and 0
    for the others (never below 0);
 2. sort and take p99 again;
 3. rank the culprits by that p99, lowest first.
@@ -94,6 +100,6 @@ It costs O(culprits × n log n) once, at the end of the run, and 24 bytes per me
 A3 says who was in the way; B says which fix is worth doing first and roughly
 how much it buys, before doing it. Rerunning after the fix (G, the loop) turns
 the estimate into a measurement, which is how the check above was done by hand.
-For D (#12): `rank_best_p99_after_us()` (`observer/rank.h`) gives the best fix's
-`p99_after_us` from the last ranking, for the finding's `expected_p99_us.after`;
-D is not on `main` yet, so that key is left to D.
+D (`--diagnose`) gives the same number per finding as `expected_p99_us.after`;
+since DI2 (#50) it computes it itself for every finding
+(`diagnose_p99_without_group()`, `observer/diagnose.c`), with the same method.

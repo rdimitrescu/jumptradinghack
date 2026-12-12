@@ -35,6 +35,10 @@ sudo $O 1234                            # assignment form: attach to a running P
 sudo $O --help
 ```
 
+The unix-socket workloads all use one fixed socket, `/tmp/producer_consumer.sock`, so two
+runs on one machine (two worktrees, two agents) can pair a consumer with the other run's
+producer, and one of them hangs. Check `ss -xlp | grep producer_consumer` before a run.
+
 | Flag | What it adds |
 | ---- | ------------ |
 | `--latency` | one `"event":"message"` line per message, latency read from the packet (A1) |

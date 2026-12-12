@@ -58,5 +58,5 @@ jobs:
       - name: clang-format (observer/)
         run: clang-format --dry-run --Werror --style=file observer/*.c observer/*.h
 
-      - name: shellcheck (run.sh, docs/scripts/*.sh)
-        run: shellcheck run.sh docs/scripts/*.sh
+      - name: shellcheck (run.sh, quickstart.sh, docs/scripts/*.sh)
+        run: shellcheck run.sh quickstart.sh docs/scripts/*.sh
