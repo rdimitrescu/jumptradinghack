@@ -1,0 +1,38 @@
+# T3 (#46): BPF smoke test. Loads the observer's BPF programs on the runner's
+# kernel and observes the market-data unix consumer in launch mode; see
+# docs/features/smoke-test.md. GitHub's ubuntu runners have passwordless sudo,
+# BTF (/sys/kernel/btf/vmlinux) and allow loading tracepoint BPF programs.
+name: smoke
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  bpf-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Kernel and BPF environment
+        run: |
+          uname -a
+          ls -l /sys/kernel/btf/vmlinux
+          cat /proc/sys/kernel/unprivileged_bpf_disabled || true
+
+      - name: Install clang, libbpf and bpftool
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang libbpf-dev
+          # bpftool ships per kernel in linux-tools-<release>; fall back to
+          # the upstream static build if this kernel has no package.
+          if ! sudo apt-get install -y -q "linux-tools-$(uname -r)" linux-tools-common; then
+            curl -fsSL https://github.com/libbpf/bpftool/releases/download/v7.5.0/bpftool-v7.5.0-amd64.tar.gz |
+              sudo tar -xz -C /usr/local/sbin
+            sudo chmod +x /usr/local/sbin/bpftool
+          fi
+          PATH="$PATH:/usr/sbin:/usr/local/sbin" bpftool version
+
+      - name: Smoke test
+        run: docs/scripts/smoke-test.sh

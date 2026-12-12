@@ -15,10 +15,8 @@
 #include <linux/types.h>
 #include <bpf/libbpf.h>
 
-#include "blame_api.h"
 #include "observer.h"
 #include "observer.skel.h"
-#include "stats.h"
 
 #define SAMPLE_INTERVAL_MS 1000
 
@@ -113,15 +111,42 @@ static void usage(const char *prog)
 	fprintf(stderr,
 		"Usage: %s PID\n"
 		"       %s -- COMMAND [ARGS...]\n"
-		"The second form starts COMMAND and observes it from its first "
-		"syscall.\n",
+		"The second form starts COMMAND and observes it from its first syscall.\n",
 		prog, prog);
 }
 
+static void stats_add(struct syscall_stats *dst,
+			  const struct syscall_stats *src)
+{
+	int b;
+
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		dst->duration_hist[b] += src->duration_hist[b];
+
+	dst->errors += src->errors;
+	dst->unmatched_exits += src->unmatched_exits;
+	dst->start_failures += src->start_failures;
+}
+
+static void stats_sub(struct syscall_stats *dst,
+			  const struct syscall_stats *src)
+{
+	/* TODO 5: dst -= src, field by field (see stats_add()). */
+	int b;
+
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		dst->duration_hist[b] -= src->duration_hist[b];
+
+	dst->errors -= src->errors;
+	dst->unmatched_exits -= src->unmatched_exits;
+	dst->start_failures -= src->start_failures;
+}
+
 static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
-		       int ncpus, struct syscall_stats *total)
+			   int ncpus, struct syscall_stats *total)
 {
 	__u32 zero = 0;
+	int cpu;
 	int err;
 
 	/*
@@ -133,53 +158,44 @@ static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 	if (err)
 		return err;
 
-	stats_sum(total, percpu, ncpus);
+	memset(total, 0, sizeof(*total));
+	for (cpu = 0; cpu < ncpus; cpu++)
+		stats_add(total, &percpu[cpu]);
 	return 0;
 }
 
 static void print_sample(pid_t pid, const struct syscall_stats *s)
 {
-	stats_print_json_keys(stdout, (long long)time(NULL), pid, s);
-	blame_print_keys(); /* A1 keys, appended after the required ones */
-	printf("}\n");
+	unsigned long long calls = 0;
+	int b;
+
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		calls += s->duration_hist[b];
+
+	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
+	printf(",\"syscall_count\":%llu", calls);
+	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
+	printf(",\"unmatched_exits\":%llu",
+		   (unsigned long long)s->unmatched_exits);
+	printf(",\"start_failures\":%llu",
+		   (unsigned long long)s->start_failures);
+	printf(",\"syscall_duration_histogram\":[");
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		printf("%s%llu", b ? "," : "",
+			   (unsigned long long)s->duration_hist[b]);
+	printf("]}\n");
 	fflush(stdout);
 }
 
-static long long now_ms(void)
-{
-	struct timespec ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
-}
-
-/*
- * Waits one Interval, printing message events as they arrive.
- * Returns 1 if the Target exited, 0 at the end of the Interval, -errno on error.
- */
 static int wait_target_exit(int pidfd)
 {
-	long long deadline = now_ms() + SAMPLE_INTERVAL_MS;
-	struct pollfd pfd[2] = {
-		{.fd = pidfd, .events = POLLIN},
-		{.fd = blame_fd(), .events = POLLIN},
-	};
-	int nfds = pfd[1].fd >= 0 ? 2 : 1;
-	long long left;
+	struct pollfd pfd = {.fd = pidfd, .events = POLLIN};
 	int n;
 
-	while ((left = deadline - now_ms()) > 0) {
-		n = poll(pfd, nfds, (int)left);
-		if (n < 0)
-			return errno == EINTR ? 0 : -errno;
-		if (nfds == 2 && (pfd[1].revents & POLLIN))
-			blame_consume();
-		if (pfd[0].revents & POLLIN) {
-			blame_consume();
-			return 1;
-		}
-	}
-	return 0;
+	n = poll(&pfd, 1, SAMPLE_INTERVAL_MS);
+	if (n < 0)
+		return errno == EINTR ? 0 : -errno;
+	return n > 0;
 }
 
 static int emit_sample(const struct bpf_map *map, struct syscall_stats *percpu,
@@ -260,9 +276,6 @@ int main(int argc, char **argv)
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
-	if (blame_open(pid))
-		fprintf(stderr, "Per-message latency (A1) unavailable; "
-				"continuing with syscall stats only\n");
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 	if (child > 0 && kill(child, SIGCONT)) {
 		perror("resume workload");
@@ -297,7 +310,6 @@ out:
 			kill(child, SIGTERM);
 		waitpid(child, NULL, 0);
 	}
-	blame_close();
 	observer_bpf__destroy(skel);
 	free(percpu);
 	if (pidfd >= 0)

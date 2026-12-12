@@ -1,7 +1,9 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include "observer.h"
-#include "bucket.h"
+
+#define NSEC_PER_USEC 1000ULL
+#define NSEC_PER_MSEC 1000000ULL
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
@@ -34,7 +36,19 @@ static __always_inline struct syscall_stats *this_cpu_stats(void)
 	return bpf_map_lookup_elem(&stats, &zero);
 }
 
-/* TODO 1: duration_bucket() maps ns to a bucket; see bucket.h. */
+static __always_inline __u32 duration_bucket(__u64 ns)
+{
+	/* TODO 1: Map ns to a bucket: <10us, <100us, <1ms, <10ms, >=10ms. */
+	if (ns < 10 * NSEC_PER_USEC)
+		return 0;
+	if (ns < 100 * NSEC_PER_USEC)
+		return 1;
+	if (ns < NSEC_PER_MSEC)
+		return 2;
+	if (ns < 10 * NSEC_PER_MSEC)
+		return 3;
+	return 4;
+}
 
 SEC("tracepoint/raw_syscalls/sys_enter")
 int on_sys_enter(void *ctx)

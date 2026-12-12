@@ -6,32 +6,24 @@ labels: ["feature"]
 assignees: []
 ---
 
-<!--
-Keep this block at the top. Progress is tracked ONLY by ticking these boxes (edit the issue body).
-Claiming rules (docs/WORKFLOW.md, "Claiming an issue"):
-  - Do not start if the issue has the `in-progress` label or an open claim comment.
-  - To claim: add the `in-progress` label AND comment
-      "🔒 Claimed by <person> / <model>"   e.g. "🔒 Claimed by Robert / Claude Opus 5.5"
-    then fill the Agent field and tick step 2. If an earlier claim exists, the earliest wins: back off.
-  - To give up: comment "🔓 Released by <person> / <model>", remove the label, untick step 2.
-  - When done: comment "✅ Done by <person> / <model>", remove the label; the push closes the issue.
--->
+<!-- Keep this block at the top. Tick a stage when it is reached; fill the table as you go. -->
 
 ## Pipeline
 
 - [ ] **1. Backlog**: issue created from `docs/FEATURES.md`
-- [ ] **2. Claimed**: `in-progress` label + claim comment, Agent field filled
-- [ ] **3. In progress**: built from the latest `origin/main`
-- [ ] **4. Verified**: acceptance check passed on a real run, on the agent's own machine (`sudo -n` observer)
+- [ ] **2. Picked up**: agent assigned on request
+- [ ] **3. In progress**: working on `main`, rebased on the latest `origin/main`
+- [ ] **4. Verified**: acceptance check passed on a real run (`sudo -n` observer)
 - [ ] **5. Documented**: `docs/features/<slug>.md` written (feeds `REPORT.md`)
-- [ ] **6. Pushed to `main`**: commit message ends with `Closes #<issue#>`; done comment posted
+- [ ] **6. Pushed to `main`**: commit message ends with `Closes #<issue#>`
 
 | Field | Value |
 | ----- | ----- |
 | Feature ID | F<id> (see `docs/FEATURES.md`) |
-| Act | 1 Foundation / 2 Product / 3 Loop / 4 Scenarios / Report (see `docs/PLAN.md`) |
+| Category | Syscalls / Scheduler / Memory & I/O / Observer / App metrics / Tooling / Code quality |
+| Priority | P1 / P2 / P3 |
 | Size | S (<1 h) / M (1-2 h) / L (>2 h) |
-| Agent | <person> / <model>, e.g. Robert / Claude Opus 5.5 |
+| Agent | |
 | Depends on | #<issue> or none |
 
 ## Goal

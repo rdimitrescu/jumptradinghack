@@ -37,10 +37,11 @@ takes far longer than 5 ms, so the **Target** has exited before the
 Observer attaches. Confirmed: all six market-data result files are empty
 (`Cannot watch PID ...: No such process`).
 
-Fixed by **launch mode** (`observer -- <cmd>`, commit `24a215a`, issue #4;
-see `docs/features/launch-mode.md`): the Observer starts the Target, attaches,
-then lets it run, so it sees the very first syscall without changing any
-workload. `run.sh` now uses it by default.
+The rules forbid modifying workloads but allow adding new ones. Options for
+the team (not done, out of the agreed scope):
+
+- add a test workload that feeds market-data a much longer input, or
+- add a variant that replays `updates__10k.txt` in a loop.
 
 ## Results
 
