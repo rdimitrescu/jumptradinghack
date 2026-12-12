@@ -82,3 +82,15 @@ Bare metal, Ryzen 7 7735HS (16 CPUs), kernel 7.0.0-44-generic, stress-ng 0.20.01
   unstable at boot); latencies are still consistent run to run.
 - `scenarios/run.sh` kills the producer and stress-ng on exit; shm is not offered
   because A1 has no syscall to read its messages from.
+
+## Recordings with findings (D) for replay
+
+Two runs with `--all`, kept for the demo and `tools/tui.py --replay`:
+
+| File | Setup | Finding |
+| ---- | ----- | ------- |
+| `results/scenarios/diagnose-neighbour-market-data-unix.json` | stress-ng ×2 on CPU 15, consumer pinned there, in a 10 % quota scope (quota not hit) | `cpu_contention`: stress-ng-cpu, wait cpu 65 % of latency, culprit explains 100 %, `$ taskset -a -cp 0-14 <pid>`, p99 2.17 ms → 1.28 ms |
+| `results/scenarios/diagnose-quota-market-data-unix.json` | consumer in a `CPUQuota=1%` scope | `cpu_quota_throttling`: quota 1 ms / 100 ms, wait cpu 99 %, culprits explain 0.7 %, `$ echo 'max 100000' > …/cpu.max` |
+
+Gap found: with **both** a 1 % quota and stress-ng on the same core, culprits cover ~52 %
+of the wait and D reports **no finding** (between the contention and quota rules). Reported on #12.

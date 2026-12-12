@@ -378,6 +378,13 @@ def now_panel(s):
         verdict = {"queued": "→ the consumer is too slow for the feed",
                    "wait_cpu": "→ another task is taking the consumer's CPU",
                    "kernel": "→ time goes in the kernel / socket path"}[PARTS[main]]
+        if PARTS[main] == "wait_cpu":
+            kinds = {f.get("finding") for f in s.findings}
+            cov = (s.last_sample or {}).get("culprit_attributed_pct")
+            if "cpu_quota_throttling" in kinds and "cpu_contention" not in kinds:
+                verdict = "→ throttled by its own CPU quota (cgroup)"
+            elif cov is not None and cov < 50 and "cpu_contention" not in kinds:
+                verdict = "→ waiting for a CPU, but no task explains it (quota?)"
         t.append(f"  {verdict}\n", style=f"bold {TH[PARTS[main]]}")
         t.append("\n")
     d = s.last_sample or {}
@@ -465,6 +472,16 @@ def diagnosis_panel(s):
             t.append(f"  cpu {e['cpu']}", style=TH["dim"])
         if c:
             t.append(f"  {c.get('comm')} ({c.get('pid')})", style="bold")
+        cg = e.get("cgroup") or {}
+        if cg.get("cpu_max"):
+            parts = cg["cpu_max"].split()
+            human = cg["cpu_max"]
+            if len(parts) == 2 and parts[0] != "max":
+                q, per = int(parts[0]), int(parts[1])
+                human = f"{q / 1000:g}ms every {per / 1000:g}ms = {q / per * 100:g}% of one CPU"
+            t.append("\n  cgroup quota ", style=TH["dim"])
+            t.append(human, style=f"bold {TH['accent']}")
+            t.append(f"\n  …/{cg.get('path', '').rsplit('/', 1)[-1]}", style=TH["dim"])
         facts = []
         if "wait_cpu_share_pct" in ev:
             facts.append(f"wait cpu {ev['wait_cpu_share_pct']:.0f}% of latency")
@@ -477,7 +494,8 @@ def diagnosis_panel(s):
             t.append(e["fix"], style=f"bold {TH['good']}")
         exp = e.get("expected_p99_us")
         if exp:
-            t.append(f"\n  p99 {fmt_us(exp.get('before'))} → {fmt_us(exp.get('after'))}", style=TH["good"])
+            after = fmt_us(exp.get("after")) if exp.get("after") is not None else "lower (not estimated)"
+            t.append(f"\n  p99 {fmt_us(exp.get('before'))} → {after}", style=TH["good"])
             t.append(f" ({e.get('confidence', '')})", style=TH["dim"])
         out.append(t)
     r = s.ranking
