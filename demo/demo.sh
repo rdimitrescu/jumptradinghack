@@ -94,10 +94,18 @@ if has_flag --diagnose || has_flag --rank; then
 	FLAGS="--all" scenarios/run.sh neighbour >/dev/null 2>&1
 	python3 - <<'EOF'
 import json
+def us(x):
+    return f"{x / 1e3:.2f} ms" if x >= 1e3 else f"{x:.0f} µs"
+
 for l in open("results/scenarios/neighbour-market-data-unix.json"):
     d = json.loads(l)
-    if d.get("event") not in (None, "message") or "fix_ranking" in d or "findings" in d:
-        print(" ", json.dumps(d)[:300])
+    ev = d.get("event")
+    if ev == "fix_ranking":
+        print(f"  fix ranking ({d.get('confidence')}), p99 now {us(d['p99_us'])}:")
+        for i, f in enumerate(d.get("fixes", []), 1):
+            print(f"   {i}. {f['fix']:<55} p99 -> {us(f['p99_after_us'])}  (-{f['gain_pct']:.0f} %)")
+    elif ev not in (None, "message"):
+        print(" ", json.dumps(d)[:200])
 EOF
 else
 	step "6. Findings and fix ranking (D, B): not built yet, skipped"

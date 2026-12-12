@@ -12,11 +12,16 @@ def pct(xs, p):
 
 
 def summarize(path):
-    events, samples = [], []
+    events, samples, others = [], [], []
     with open(path) as f:
         for line in f:
             d = json.loads(line)
-            (events if d.get("event") == "message" else samples).append(d)
+            if d.get("event") == "message":
+                events.append(d)
+            elif "event" not in d:
+                samples.append(d)
+            else:
+                others.append(d)
     lat = [e["latency_us"] for e in events]
     hist = [sum(s["syscall_duration_histogram"][i] for s in samples) for i in range(5)]
     out = {
@@ -41,6 +46,11 @@ def summarize(path):
             culprits[key] = culprits.get(key, 0) + 1
     if culprits:
         out["top_culprits"] = sorted(culprits.items(), key=lambda kv: -kv[1])[:3]
+    for o in others:
+        if o.get("event") == "fix_ranking" and o.get("fixes"):
+            best = o["fixes"][0]
+            out["best_fix"] = {"fix": best["fix"], "p99_us": o.get("p99_us"),
+                               "p99_after_us": best.get("p99_after_us"), "gain_pct": best.get("gain_pct")}
     print(json.dumps(out))
 
 
