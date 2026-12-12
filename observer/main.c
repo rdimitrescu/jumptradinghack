@@ -249,9 +249,8 @@ int main(int argc, char **argv)
 			strerror(errno));
 		return 1;
 	}
-	if (opts.diagnose || opts.rank)
-		info("Note: --diagnose and --rank are not built yet; "
-		     "ignored\n");
+	if (opts.diagnose)
+		info("Note: --diagnose is not built yet; ignored\n");
 
 	if (opts.cmd) {
 		child = spawn_stopped(opts.cmd);
@@ -304,6 +303,7 @@ int main(int argc, char **argv)
 		struct blame_cfg bc = {
 			.breakdown = opts.breakdown,
 			.culprit = opts.culprit,
+			.rank = opts.rank,
 			.slower_than_us = opts.slower_than_us,
 		};
 
@@ -352,6 +352,8 @@ int main(int argc, char **argv)
 		if (stopping)
 			break;
 	}
+	if (blame_on)
+		blame_print_rank(); /* B (#10): end of run, after the last Sample */
 	ret = 0;
 
 out:

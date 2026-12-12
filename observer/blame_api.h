@@ -9,6 +9,7 @@
 struct blame_cfg {
 	bool breakdown;	       /* A2 keys in events and Samples */
 	bool culprit;	       /* A3: who held the consumer's CPU */
+	bool rank;	       /* B: fix ranking (needs culprit) */
 	double slower_than_us; /* 0 = all messages */
 	char symbol[8];	       /* "" = all symbols */
 };
@@ -25,6 +26,8 @@ void blame_consume(void);
 /* Append ,"messages":... keys to the current Sample line; reset the Interval. */
 void blame_print_keys(void);
 void blame_close(void);
+/* B (#10): print the run's {"event":"fix_ranking",...} line (--rank only). */
+void blame_print_rank(void);
 /* C (#11): the loaded BPF object (or NULL), and the last Interval's messages. */
 struct bpf_object *blame_object(void);
 unsigned long long blame_last_messages(void);

@@ -12,6 +12,7 @@
 #include "blame.h"
 #include "blame_api.h"
 #include "blame.skel.h"
+#include "rank.h"
 
 /* log2 buckets in microseconds: <1, <2, <4, ... <2^(N-2), >=2^(N-2) */
 #define LAT_BUCKETS 18
@@ -141,6 +142,9 @@ static void account(const struct msg_event *e)
 		sum_culprit += e->culprit_total_ns;
 		add_culprit_sum(&e->culprit);
 	}
+	if (cfg.rank) /* B: the whole run, not reset per Interval */
+		rank_add(e->latency_ns, e->culprit.comm, e->culprit.pid,
+			 e->culprit.cpu, e->culprit.ran_ns);
 }
 
 static bool passes_filters(const struct msg_event *e)
@@ -317,6 +321,15 @@ void blame_close(void)
 	free(lat);
 	lat = NULL;
 	lat_len = lat_cap = 0;
+}
+
+void blame_print_rank(void)
+{
+	if (!skel || !cfg.rank)
+		return;
+	blame_consume();
+	rank_print(stdout, "run");
+	fflush(stdout);
 }
 
 struct bpf_object *blame_object(void)

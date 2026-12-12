@@ -85,6 +85,7 @@ cc_binary(
         ":blame_skel",
         ":cli",
         ":observer_skel",
+        ":rank",
         ":stats",
     ],
 )
@@ -161,4 +162,29 @@ cc_test(
         "-Wall",
         "-Wextra",
     ],
+)
+
+# B (#10): fix ranking, counterfactual p99. User space only, unit-tested.
+cc_library(
+    name = "rank",
+    srcs = ["rank.c"],
+    hdrs = ["rank.h"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+)
+
+cc_test(
+    name = "rank_test",
+    size = "small",
+    srcs = [
+        "rank_test.c",
+        "test_check.h",
+    ],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    deps = [":rank"],
 )
