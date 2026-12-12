@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 
 # bpftool often lives in sbin, which isn't usually in PATH
 SET_PATH = 'export PATH="$$PATH:/usr/sbin:/usr/local/sbin"; '
@@ -19,6 +19,7 @@ genrule(
 genrule(
     name = "observer_bpf_o",
     srcs = [
+        "bucket.h",
         "observer.bpf.c",
         "observer.h",
         ":vmlinux_h",
@@ -81,5 +82,49 @@ cc_binary(
     deps = [
         ":blame_skel",
         ":observer_skel",
+        ":stats",
+    ],
+)
+
+# T2 (#45): pure user-side helpers, unit-tested without BPF or root.
+cc_library(
+    name = "stats",
+    srcs = ["stats.c"],
+    hdrs = [
+        "observer.h",
+        "stats.h",
+    ],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+)
+
+cc_test(
+    name = "stats_test",
+    size = "small",
+    srcs = [
+        "stats_test.c",
+        "test_check.h",
+    ],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    deps = [":stats"],
+)
+
+cc_test(
+    name = "bucket_test",
+    size = "small",
+    srcs = [
+        "bucket.h",
+        "bucket_test.c",
+        "observer.h",
+        "test_check.h",
+    ],
+    copts = [
+        "-Wall",
+        "-Wextra",
     ],
 )

@@ -18,6 +18,7 @@
 #include "blame_api.h"
 #include "observer.h"
 #include "observer.skel.h"
+#include "stats.h"
 
 #define SAMPLE_INTERVAL_MS 1000
 
@@ -117,38 +118,10 @@ static void usage(const char *prog)
 		prog, prog);
 }
 
-static void stats_add(struct syscall_stats *dst,
-		      const struct syscall_stats *src)
-{
-	int b;
-
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		dst->duration_hist[b] += src->duration_hist[b];
-
-	dst->errors += src->errors;
-	dst->unmatched_exits += src->unmatched_exits;
-	dst->start_failures += src->start_failures;
-}
-
-static void stats_sub(struct syscall_stats *dst,
-		      const struct syscall_stats *src)
-{
-	/* TODO 5: dst -= src, field by field (see stats_add()). */
-	int b;
-
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		dst->duration_hist[b] -= src->duration_hist[b];
-
-	dst->errors -= src->errors;
-	dst->unmatched_exits -= src->unmatched_exits;
-	dst->start_failures -= src->start_failures;
-}
-
 static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 		       int ncpus, struct syscall_stats *total)
 {
 	__u32 zero = 0;
-	int cpu;
 	int err;
 
 	/*
@@ -160,32 +133,13 @@ static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 	if (err)
 		return err;
 
-	memset(total, 0, sizeof(*total));
-	for (cpu = 0; cpu < ncpus; cpu++)
-		stats_add(total, &percpu[cpu]);
+	stats_sum(total, percpu, ncpus);
 	return 0;
 }
 
 static void print_sample(pid_t pid, const struct syscall_stats *s)
 {
-	unsigned long long calls = 0;
-	int b;
-
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		calls += s->duration_hist[b];
-
-	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
-	printf(",\"syscall_count\":%llu", calls);
-	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
-	printf(",\"unmatched_exits\":%llu",
-	       (unsigned long long)s->unmatched_exits);
-	printf(",\"start_failures\":%llu",
-	       (unsigned long long)s->start_failures);
-	printf(",\"syscall_duration_histogram\":[");
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		printf("%s%llu", b ? "," : "",
-		       (unsigned long long)s->duration_hist[b]);
-	printf("]");
+	stats_print_json_keys(stdout, (long long)time(NULL), pid, s);
 	blame_print_keys(); /* A1 keys, appended after the required ones */
 	printf("}\n");
 	fflush(stdout);
