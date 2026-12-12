@@ -18,18 +18,10 @@ From a fresh clone: checks the prerequisites, builds, and opens the live TUI.
 ./quickstart.sh
 ```
 
-The agent demo: µblame finds the problem, the agent applies the fix, µblame checks it (needs root;
-works without stress-ng).
+The one-minute demo: the agent loop, then the TUI replaying the recorded runs.
 
 ```bash
-./demo_agent.sh
-```
-
-The live TUI on io-intensive: 10,000 messages queued behind one `fsync` each (`--replay` needs no root).
-
-```bash
-./demo_tui.sh            # live
-./demo_tui.sh --replay   # replays the recorded run
+./demo.sh
 ```
 
 Everything: builds and runs the 18 required combinations, the interference scenarios and the tests.
@@ -145,22 +137,7 @@ The producer already stamps every packet with `CLOCK_MONOTONIC`. When the consum
 µblame reads that packet in the kernel and computes `latency = now - timestamp` (same clock, no
 sync, no change to the app). The scheduler hooks tell it why the message waited and who held the CPU.
 
-## 5. Results
-
-- **The required observer is blind:** cpu-intensive/shm makes 40 syscalls in 112 s at 100 % CPU.
-- **Same data, different code:** unix 48 syscalls vs net 10,039 (cpu-intensive, 10,000 values).
-- **Noisy neighbour:** p50 204 µs → 3,365 µs; 86 % of it is waiting for a CPU, all of it explained by stress-ng.
-- **Agent loop:** p99 3.53 ms → 0.43 ms (−88 %), verified by a rerun.
-
-![latency of every message and why, in three scenarios](docs/img/report/scenarios-latency-and-why.png)
-
-![agent loop: before, estimate, after](docs/img/report/agent-loop.png)
-
-![syscalls per run by workload and IPC](docs/img/report/q1-syscalls-per-ipc.png)
-
-Every table and the three assignment questions in detail: [docs/REPORT-full.md](docs/REPORT-full.md).
-
-## 6. How we used AI
+## 5. How we used AI
 
 - **Our ideas:** we came up with the features ourselves. We also left many ideas undrafted and
 kept them to ourselves.
@@ -169,11 +146,6 @@ features, for example, we drafted a list, wrote each one as an issue from a temp
 ran one agent per issue.
 - **Orchestration:** we ran the agents in Orca and reviewed each agent's work in the main
 orchestrator session.
-- **Tool:** Claude Code (Claude Opus 5.5) in the terminal. It generated the implementation from our
-issues; the idea, the architecture and every decision were ours. TODO 1-6 we wrote ourselves.
-- **We checked the output, not only the tests:** every feature was run on real workloads, and we
-sent back what was wrong (a misleading TUI verdict, a demo that hid errors, a `run.sh` that would
-have failed for graders without our sudo rule).
 - **Tests as a guardrail:** the unit tests let the agents find and fix their own mistakes. An agent
 could not push to `main` until its issue was resolved, so finished issues went straight into
 `main`.
