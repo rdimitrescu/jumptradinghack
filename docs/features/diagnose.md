@@ -54,6 +54,7 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | `fix` | A command a person can run, except for `slow_consumer`: there it is advice text for a code change, never a command, and G (`tools/agent_loop.py`) refuses it. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads), one per pid of the group, joined with `; ` (`taskset -a -cp 0-2,4-19 5121; taskset -a -cp 0-2,4-19 5122`). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
 | `expected_p99_us.before` | p99 latency of the run (same rank as the Sample's `p99`). |
 | `expected_p99_us.after` | p99 after the fix, computed by D for **every** finding (DI2, #50; `diagnose_p99_without_group()`, `observer/diagnose.h`), at the same rank as `before`. Contention: each message loses its culprit group's run time inside its `wait_cpu` (the group's comm, all its pids); the same model as B, so it equals B's `p99_after_us` for that group. Quota: each message loses the part of its `wait_cpu` no culprit covers (`wait_cpu` − `culprits_ran_us`, the throttled part). A first-order estimate: nothing else takes the freed CPU time, no queueing effects. `null` for `slow_consumer` (DI7: no per-message model of the syscall time yet) and if no p99 can be computed. |
+| `impact` | `{"gain_us","gain_pct","grade"}` (DI5, #53): what the fix buys at the p99. `gain_us` = `before` − `after`, `gain_pct` = `gain_us` / `before` × 100 (equal to `explained_pct`), `grade` = `high` (≥ 50 %), `medium` (10-50 %) or `low` (< 10 %). With no `after` (`slow_consumer`) the numbers are `null` and the grade is `"unknown"`: never invented. Findings print by `gain_us`, highest first, `unknown` last. See [Impact grade and order](#impact-grade-and-order-di5-53). |
 | `confidence` | Always `"estimate"`. Nothing is applied automatically; G re-runs the observer to check the fix. |
 
 ## The rules
@@ -504,6 +505,67 @@ few microseconds per message, while the delays it blames on the neighbour are
 hundreds of microseconds to milliseconds. On a busy machine with short
 latencies, that share can pass 1 %. The finding states this share itself, so a
 reader can judge it.
+
+## Impact grade and order (DI5, #53)
+
+Every finding now ends with `"impact":{"gain_us","gain_pct","grade"}`, so the
+fix that buys the most is the one read first, by a person or by G. D works it
+out from the finding's own `expected_p99_us` (DI2): `gain_us` = `before` −
+`after`, `gain_pct` = `gain_us` / `before` × 100 (the same number as
+`explained_pct`), graded with two constants next to the other thresholds in
+`observer/diagnose.c`: `DIAG_GRADE_HIGH_PCT` 50 and `DIAG_GRADE_MEDIUM_PCT` 10.
+
+| grade | `gain_pct` |
+| ----- | ---------- |
+| `high` | ≥ 50 |
+| `medium` | 10 to < 50 |
+| `low` | < 10 |
+| `unknown` | no `after` (`slow_consumer`): `gain_us` and `gain_pct` are `null` |
+
+`diagnose_finish()` writes the findings to a buffer first, then prints them by
+`gain_us`, highest first. `unknown` comes last, and ties keep the order they
+were found in. Before this change, contention findings came in culprit run
+time order. That is not the same thing: a group that ran little in total but
+sat in the slowest messages moves the p99 most. `confidence` stays
+`"estimate"`, and G's rerun is what confirms the gain.
+
+`diagnose_test` covers this. Three culprit groups are found in run time order
+a (3,520 µs), c (2,900 µs), b (1,700 µs), and they print as c (gain 1,890 µs,
+94.5 %, `high`), b (800 µs, 40.0 %, `medium`), a (0, `low`). A CPU finding (30
+%, `medium`) prints before a `slow_consumer` (`unknown`, null numbers), and
+the neighbour case of 940 → 85 µs reads `high` (91.0 %).
+
+**Checked against real runs.** All runs used the market-data/unix consumer and
+two `taskset -c 19 sh -c 'while :; do :; done'` loops on CPU 19, with the
+producer on CPUs 0-18, `--diagnose --latency --breakdown --culprit`. Other
+workers ran workloads at the same time, so timings are noisy. Four neighbour
+runs each gave exactly one finding:
+
+| run | p99 before → after | `breakdown_p99_us` queued / wait_cpu | `gain_pct` | grade |
+| --- | ------------------ | ------------------------------------ | ---------- | ----- |
+| 1 | 3,335.8 → 244.3 µs | 244.3 / 3,090.7 | 92.7 | `high` |
+| 2 | 547.9 → 263.8 µs | 263.9 / 283.4 | 51.8 | `high` |
+| 3 | 375.9 → 246.8 µs | 246.9 / 128.2 | 34.3 | `medium` |
+| 4 | 3,546.5 → 223.1 µs | 223.2 / 3,322.6 | 93.7 | `high` |
+
+Example line (run 1, evidence shortened):
+
+```json
+{"event":"finding","finding":"cpu_contention","target_pid":734982,"cpu":19,
+ "culprit":{"comm":"sh","pid":734851,"pids":[734851]},"evidence":{...,"explained_pct":92.7,...},
+ "fix":"taskset -a -cp 0-18 734851","expected_p99_us":{"before":3335.821,"after":244.277},
+ "impact":{"gain_us":3091.5,"gain_pct":92.7,"grade":"high"},"confidence":"estimate"}
+```
+
+The same setup without the loops gave no finding, so the clean run stays
+clean. The thresholds match what was recorded. The runs where the wait was
+the tail (DI4 above: 96.4 % and 88.2 %, runs 1, 2 and 4 here) are `high`. The
+ones where the p99 messages were mostly `queued`, which D's first-order model
+does not remove (run 3, and the older recorded runs of 40.9 % in
+`results/scenarios/diagnose-neighbour-market-data-unix.json` and 34.8 % in DI4
+above, both from before DI1), are `medium`. So the grade says how much of the
+tail this one fix explains. It does not say how bad the neighbour is. The TUI
+(#61) shows the grade as a badge (`HIGH −93% p99` for run 1).
 
 ## What it shows
 

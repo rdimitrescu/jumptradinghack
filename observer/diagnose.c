@@ -17,7 +17,12 @@
  *   4. expected_p99_us.after (DI2, #50): diagnose_p99_without_group(), the
  *      culprit group's run time (contention) or the wait no culprit covers
  *      (quota) taken out of every message.
+ *   5. impact (DI5, #53): gain_us = before - after, gain_pct = gain / before,
+ *      graded high >= DIAG_GRADE_HIGH_PCT, medium >= DIAG_GRADE_MEDIUM_PCT,
+ *      else low; no "after" -> "unknown". Findings print by gain_us, highest
+ *      first, unknown last.
  */
+#define _GNU_SOURCE /* open_memstream */
 #include "diagnose.h"
 
 #include <math.h>
@@ -40,6 +45,9 @@
 #define DIAG_SLOW_QUEUED_SHARE 0.5 /* sum(queued) / sum(latency) */
 #define DIAG_SLOW_PER_MSG 0.5	   /* calls of the syscall per message */
 #define DIAG_SLOW_BUCKET 2	   /* hist[2] = <1ms: calls of >= 100 us */
+/* DI5 (#53) impact.grade, from gain_pct (recorded: see diagnose.md). */
+#define DIAG_GRADE_HIGH_PCT 50.0
+#define DIAG_GRADE_MEDIUM_PCT 10.0
 
 static pid_t target;
 static struct diag_msg *msgs;
@@ -315,6 +323,47 @@ struct run_totals {
 	double wait_us, latency_us, culprits_us;
 };
 
+/* DI5 (#53): each printed finding's gain_us, in print order; NAN = unknown. */
+static double *gains;
+static size_t n_gains, cap_gains;
+
+/*
+ * ,"impact":{...}: what the fix buys at p99 (the same before/after as
+ * expected_p99_us, so gain_pct equals explained_pct). Without an "after"
+ * nothing is invented: null numbers, grade "unknown". Records the gain for
+ * diagnose_finish()'s sort; every finding line prints this exactly once.
+ */
+static void print_impact(FILE *out, double before, double after)
+{
+	double gain = NAN, pct;
+	double *n;
+
+	fputs(",\"impact\":", out);
+	if (isnan(after) || !(before > 0)) {
+		fputs("{\"gain_us\":null,\"gain_pct\":null,"
+		      "\"grade\":\"unknown\"}",
+		      out);
+	} else {
+		gain = before - after;
+		pct = 100.0 * gain / before;
+		fprintf(out,
+			"{\"gain_us\":%.1f,\"gain_pct\":%.1f,\"grade\":\"%s\"}",
+			gain, pct,
+			pct >= DIAG_GRADE_HIGH_PCT     ? "high"
+			: pct >= DIAG_GRADE_MEDIUM_PCT ? "medium"
+						       : "low");
+	}
+	if (n_gains == cap_gains) {
+		size_t cap = cap_gains ? cap_gains * 2 : 8;
+
+		if (!(n = realloc(gains, cap * sizeof(*gains))))
+			return; /* the count check then prints unsorted */
+		gains = n;
+		cap_gains = cap;
+	}
+	gains[n_gains++] = gain;
+}
+
 /* DI10 (#58): C's run totals, from main.c. */
 static unsigned long long obs_run_time_ns, obs_messages;
 
@@ -457,7 +506,9 @@ static void print_finding(FILE *out, const struct diag_finding *f,
 		fputs("null", out);
 	else
 		fprintf(out, "%.3f", after);
-	fputs("},\"confidence\":\"estimate\"}\n", out);
+	fputc('}', out);
+	print_impact(out, f->p99_before_us, after); /* DI5 (#53) */
+	fputs(",\"confidence\":\"estimate\"}\n", out);
 }
 
 static int cmp_acc(const void *a, const void *b)
@@ -676,15 +727,67 @@ static int find_slow_consumer(FILE *out)
 		fprintf(out, "\"consumer spends ~%.0f us", best_us);
 	fprintf(out,
 		" per message in %s; batch or move it off the message path\","
-		"\"expected_p99_us\":{\"before\":%.3f,\"after\":null},"
-		"\"confidence\":\"estimate\"}\n",
+		"\"expected_p99_us\":{\"before\":%.3f,\"after\":null}",
 		best->name, p99_us());
+	print_impact(out, p99_us(), NAN); /* DI5 (#53): unknown */
+	fputs(",\"confidence\":\"estimate\"}\n", out);
 	return 1;
+}
+
+/* One finding line of diagnose_finish()'s buffer, for the DI5 sort. */
+struct finding_line {
+	const char *s;
+	size_t len, idx;
+	double gain_us; /* NAN = unknown */
+};
+
+static int cmp_line(const void *a, const void *b)
+{
+	const struct finding_line *x = a, *y = b;
+	bool ux = isnan(x->gain_us), uy = isnan(y->gain_us);
+
+	if (ux != uy)
+		return ux - uy; /* unknown last */
+	if (!ux && x->gain_us != y->gain_us)
+		return x->gain_us > y->gain_us ? -1 : 1;
+	return (x->idx > y->idx) - (x->idx < y->idx); /* stable */
+}
+
+/*
+ * Print buf's finding lines by gain_us, highest first (DI5, #53). Line i
+ * goes with gains[i]; if the counts differ, print them as they came.
+ */
+static void print_sorted(FILE *out, const char *buf, size_t len)
+{
+	struct finding_line *l = NULL;
+	const char *s = buf, *e;
+	size_t n = 0, i;
+
+	if (n_gains && (l = calloc(n_gains, sizeof(*l))))
+		for (; s < buf + len && (e = memchr(s, '\n', buf + len - s));
+		     s = e + 1, n++) {
+			if (n == n_gains)
+				break;
+			l[n] = (struct finding_line){s, e + 1 - s, n, gains[n]};
+		}
+	if (!l || n != n_gains || s != buf + len) {
+		fwrite(buf, 1, len, out);
+		free(l);
+		return;
+	}
+	qsort(l, n, sizeof(*l), cmp_line);
+	for (i = 0; i < n; i++)
+		fwrite(l[i].s, 1, l[i].len, out);
+	free(l);
 }
 
 int diagnose_finish(FILE *out)
 {
 	struct run_totals t = {0};
+	char *buf = NULL;
+	size_t len = 0;
+	FILE *mem = open_memstream(&buf, &len);
+	FILE *w = mem ? mem : out; /* no memory: print unsorted */
 	int found;
 	size_t i;
 
@@ -701,15 +804,21 @@ int diagnose_finish(FILE *out)
 			"(%llu more not diagnosed)\n",
 			n_msgs, n_dropped);
 
+	n_gains = 0;
 	if (n_msgs < DIAG_MIN_MESSAGES ||
 	    t.wait_us / n_msgs < DIAG_MIN_AVG_WAIT_US ||
 	    t.wait_us < DIAG_MIN_WAIT_SHARE * t.latency_us)
 		found = 0; /* the consumer did not wait for a CPU */
 	else if (t.culprits_us >= DIAG_MIN_COVERAGE * t.wait_us)
-		found = find_contention(out, &t);
+		found = find_contention(w, &t);
 	else
-		found = find_quota(out, &t);
-	found += find_slow_consumer(out); /* DI7 (#55), independent of CPU */
+		found = find_quota(w, &t);
+	found += find_slow_consumer(w); /* DI7 (#55), independent of CPU */
+	if (mem) {
+		fclose(mem); /* sets buf and len */
+		print_sorted(out, buf, len);
+		free(buf);
+	}
 	fflush(out);
 	return found;
 }

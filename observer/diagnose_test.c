@@ -80,6 +80,10 @@ int main(void)
 	CHECK(strstr(out, "\"before\":940.000,\"after\":85.000"));
 	CHECK(strstr(out, ",\"explained_pct\":91.0},\"fix\":"));
 	CHECK(strstr(out, "\"confidence\":\"estimate\"}\n"));
+	/* DI5 (#53): 940 -> 85 us is a 91 % gain: high. */
+	CHECK(strstr(out, "\"after\":85.000},\"impact\":{\"gain_us\":855.0,"
+			  "\"gain_pct\":91.0,\"grade\":\"high\"},"
+			  "\"confidence\""));
 	strcpy(before_sched, out);
 
 	/* DI3: the A2 breakdown is carried, but changes no finding (yet). */
@@ -320,8 +324,11 @@ int main(void)
 			     "in fsync; batch or move it off the message "
 			     "path\""));
 		CHECK(!strstr(out, "taskset"));
+		/* DI5 (#53): no "after" -> impact unknown, no invented gain. */
 		CHECK(strstr(out,
-			     "\"after\":null},\"confidence\":\"estimate\"}\n"));
+			     "\"after\":null},\"impact\":{\"gain_us\":null,"
+			     "\"gain_pct\":null,\"grade\":\"unknown\"},"
+			     "\"confidence\":\"estimate\"}\n"));
 
 		/* Same messages, no --per-syscall totals: no finding. */
 		diagnose_start(4242);
@@ -387,6 +394,70 @@ int main(void)
 		CHECK(strstr(out, "\"finding\":\"slow_consumer\""));
 		CHECK(strstr(out, ",\"observer\":{\"ns_per_message\":850.0,"
 				  "\"share_of_latency_pct\":0.085}},\"fix\":"));
+	}
+
+	/*
+	 * DI5 (#53): three culprit groups, found in run-time order a (3520 us),
+	 * c (2900), b (1700), print by gain at p99 (rank 98 of 100, 2000 us):
+	 * without c 110 us (gain 1890, high), without b 1200 (800, medium),
+	 * without a 2000 (0, low).
+	 */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(88, 70, 40, 40, 40, 601, "a");
+	add(10, 110, 90, 90, 90, 602, "b");
+	add(1, 3000, 2900, 2900, 2900, 603, "c");
+	add(1, 2000, 800, 800, 800, 602, "b");
+	CHECK(finish() == 3);
+	{
+		const char *a = strstr(out, "\"comm\":\"a\"");
+		const char *b = strstr(out, "\"comm\":\"b\"");
+		const char *c = strstr(out, "\"comm\":\"c\"");
+
+		CHECK(a && b && c && c < b && b < a);
+		CHECK(out[0] == '{' && c == strstr(out, "\"comm\":"));
+	}
+	CHECK(strstr(out, "\"before\":2000.000,\"after\":110.000},\"impact\":"
+			  "{\"gain_us\":1890.0,\"gain_pct\":94.5,"
+			  "\"grade\":\"high\"}"));
+	CHECK(strstr(out, "\"before\":2000.000,\"after\":1200.000},\"impact\":"
+			  "{\"gain_us\":800.0,\"gain_pct\":40.0,"
+			  "\"grade\":\"medium\"}"));
+	CHECK(strstr(out, "\"before\":2000.000,\"after\":2000.000},\"impact\":"
+			  "{\"gain_us\":0.0,\"gain_pct\":0.0,"
+			  "\"grade\":\"low\"}"));
+
+	/* A CPU finding and a slow_consumer: the unknown one comes last. */
+	{
+		const struct diag_syscall_totals fs[] = {
+			{"fsync", 74, 100, 0, {0, 0, 0, 100, 0}},
+		};
+		struct diag_msg m = {
+			.latency_us = 1000,
+			.queued_us = 600,
+			.wait_cpu_us = 300,
+			.culprits_ran_us = 300,
+			.culprit_ran_us = 300,
+			.culprit_pid = 5121,
+			.culprit_cpu = 3,
+			.culprit_comm = "sh",
+		};
+		const char *cpu, *slow;
+		int i;
+
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice", "max 100000", "0-7");
+		CHECK(diagnose_set_syscall_totals(fs, 1) == 0);
+		for (i = 0; i < 100; i++)
+			diagnose_add(&m);
+		CHECK(finish() == 2);
+		cpu = strstr(out, "\"finding\":\"cpu_contention\"");
+		slow = strstr(out, "\"finding\":\"slow_consumer\"");
+		CHECK(cpu && slow && cpu < slow);
+		CHECK(strstr(out, "{\"gain_us\":300.0,\"gain_pct\":30.0,"
+				  "\"grade\":\"medium\"}"));
+		CHECK(strstr(out, "\"grade\":\"unknown\"},\"confidence\":"
+				  "\"estimate\"}\n") > slow);
 	}
 
 	return TEST_RESULT("diagnose_test");
