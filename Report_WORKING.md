@@ -12,33 +12,10 @@
 
 ## Running
 
-From a fresh clone: checks the prerequisites, builds, and opens the live TUI.
-
 ```bash
-./quickstart.sh
+./demo_agent.sh   # µblame finds the problem, the agent applies the fix, µblame verifies it
+./demo_tui.sh     # live TUI on io-intensive (--replay: no root needed)
 ```
-
-The one-minute demo: the agent loop, then the TUI replaying the recorded runs.
-
-```bash
-./demo.sh
-```
-
-Everything: builds and runs the 18 required combinations, the interference scenarios and the tests.
-Output goes to `results/`; the artefacts used in this report are in `results-final/`.
-
-```bash
-./build_and_run.sh
-```
-
-### One workload by hand: `run.sh`
-
-```bash
-./run.sh <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer] [launch|attach]
-```
-
-`run.sh` starts the producer, then runs the observer on the chosen role. The default is launch mode
-(`observer -- CMD`); `attach` is the original `observer <PID>`. The observer needs root.
 
 ## Testing
 
