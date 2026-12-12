@@ -4,7 +4,7 @@
 
 #include "rank.h"
 
-#define MAX_CULPRITS 256 /* distinct (pid, cpu) culprits kept per run */
+#define MAX_CULPRITS 256 /* distinct comms (culprit groups) kept per run */
 #define MAX_FIXES 5	 /* fixes printed */
 #define MAX_RANKED 16	 /* culprits evaluated, by total run time */
 
@@ -15,8 +15,10 @@ struct msg {
 };
 
 struct culprit {
-	uint32_t pid, cpu;
+	uint32_t pid, cpu; /* the first pid and CPU seen for this comm */
 	char comm[RANK_COMM_LEN];
+	uint32_t pids[RANK_MAX_PIDS]; /* every pid seen, in order, capped */
+	size_t n_pids;
 	uint64_t ran_ns;
 	uint64_t messages;
 	double p99_after_us; /* filled by rank_compute() */
@@ -30,19 +32,35 @@ static size_t n_culprits;
 static uint64_t *tmp; /* scratch latencies, n_msgs long */
 static size_t cap_tmp;
 
+static void add_pid(struct culprit *c, uint32_t pid)
+{
+	size_t i;
+
+	for (i = 0; i < c->n_pids; i++)
+		if (c->pids[i] == pid)
+			return;
+	if (c->n_pids < RANK_MAX_PIDS)
+		c->pids[c->n_pids++] = pid;
+}
+
+/* The group of `comm` (DI1: all its pids form one culprit). */
 static int find_culprit(const char *comm, uint32_t pid, uint32_t cpu)
 {
 	size_t i;
 
 	for (i = 0; i < n_culprits; i++)
-		if (culprits[i].pid == pid && culprits[i].cpu == cpu)
+		if (!strncmp(culprits[i].comm, comm, RANK_COMM_LEN - 1)) {
+			add_pid(&culprits[i], pid);
 			return (int)i;
+		}
 	if (n_culprits == MAX_CULPRITS)
 		return -1;
 	culprits[i].pid = pid;
 	culprits[i].cpu = cpu;
 	strncpy(culprits[i].comm, comm, RANK_COMM_LEN - 1);
 	culprits[i].comm[RANK_COMM_LEN - 1] = 0;
+	culprits[i].n_pids = 0;
+	add_pid(&culprits[i], pid);
 	culprits[i].ran_ns = culprits[i].messages = 0;
 	return (int)n_culprits++;
 }
@@ -197,18 +215,27 @@ void rank_print(FILE *f, const char *scope)
 	for (i = 0; i < n && i < MAX_FIXES; i++) {
 		const struct culprit *c = &culprits[i];
 		double gain = p99 - c->p99_after_us;
+		size_t j;
 
 		fprintf(f, "%s{\"fix\":\"isolate CPU %u from ", i ? "," : "",
 			c->cpu);
 		print_comm(f, c->comm);
-		fprintf(f, " (pid %u)\",\"culprit\":{\"comm\":\"", c->pid);
+		fputs(c->n_pids > 1 ? " (pids " : " (pid ", f);
+		for (j = 0; j < c->n_pids; j++)
+			fprintf(f, "%s%u", j ? ", " : "", c->pids[j]);
+		fputs(")\",\"culprit\":{\"comm\":\"", f);
 		print_comm(f, c->comm);
 		fprintf(f,
 			"\",\"pid\":%u,\"cpu\":%u,\"ran_us\":%.3f,"
-			"\"messages\":%llu},\"p99_after_us\":%.3f,"
-			"\"gain_us\":%.3f,\"gain_pct\":%.1f}",
+			"\"messages\":%llu,\"pids\":[",
 			c->pid, c->cpu, c->ran_ns / 1000.0,
-			(unsigned long long)c->messages, c->p99_after_us, gain,
+			(unsigned long long)c->messages);
+		for (j = 0; j < c->n_pids; j++)
+			fprintf(f, "%s%u", j ? "," : "", c->pids[j]);
+		fprintf(f,
+			"]},\"p99_after_us\":%.3f,\"gain_us\":%.3f,"
+			"\"gain_pct\":%.1f}",
+			c->p99_after_us, gain,
 			p99 > 0 ? 100.0 * gain / p99 : 0.0);
 	}
 	fprintf(f, "]}\n");

@@ -5,6 +5,12 @@
 2. Read D's finding: the culprit and the exact fix command.
 3. The "agent" applies the fix, but only if it is on a safe allowlist
    (taskset of a process the user owns, cpu.max of the user's own cgroup).
+   A culprit with several pids (one comm, DI1 #49) gets one taskset per pid,
+   joined with "; "; each part is checked on its own, and nothing is applied
+   unless every part passes. Fallback, reported as "also_moved" in the verdict:
+   other processes of the neighbour's session with the culprit's comm that are
+   still on the finding's CPU are moved the same way (a burst can show A3 only
+   one of them, so the estimate covers fewer pids than were moved).
 4. Run again and check: did p99 drop as D estimated?
 5. Print a verdict, also as one JSON line ({"event":"fix_verdict",...}) for CI.
 
@@ -87,13 +93,16 @@ def owned_by_me(pid):
 
 def apply_fix(cmd):
     """The agent's hands: only allowlisted, user-owned fixes. Returns True if applied."""
-    m = SAFE_TASKSET.match(cmd)
-    if m:
-        cpus, pid = m.group(1), int(m.group(2))
-        if not owned_by_me(pid):
-            say("agent", f"refusing: pid {pid} is not mine", "33")
-            return False
-        subprocess.run(["taskset", "-a", "-cp", cpus, str(pid)], check=True, stdout=subprocess.DEVNULL)
+    parts = cmd.split("; ")
+    tasksets = [SAFE_TASKSET.match(p) for p in parts]
+    if all(tasksets):
+        for m in tasksets:  # check every part before applying any
+            if not owned_by_me(int(m.group(2))):
+                say("agent", f"refusing: pid {m.group(2)} is not mine", "33")
+                return False
+        for m in tasksets:
+            subprocess.run(["taskset", "-a", "-cp", m.group(1), m.group(2)], check=True,
+                           stdout=subprocess.DEVNULL)
         return True
     m = SAFE_CPU_MAX.match(cmd)
     if m:
@@ -106,6 +115,37 @@ def apply_fix(cmd):
         return True
     say("agent", f"refusing: not on the allowlist: {cmd}", "33")
     return False
+
+
+def comm_of(pid):
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def move_same_comm(sid, finding):
+    """The visible fallback: pids of session `sid` with the culprit's comm, still allowed on the
+    finding's CPU and not named by the finding, get the finding's taskset. Returns them."""
+    c = finding.get("culprit") or {}
+    first = SAFE_TASKSET.match(finding["fix"].split("; ")[0])
+    if not first or not c.get("comm"):
+        return []
+    named = set(c.get("pids") or [c.get("pid")])
+    moved = []
+    for pid in map(int, subprocess.run(["pgrep", "-s", str(sid)], capture_output=True, text=True).stdout.split()):
+        try:
+            on_cpu = finding.get("cpu") in os.sched_getaffinity(pid)
+        except OSError:
+            continue
+        if pid in named or not on_cpu or comm_of(pid) != c["comm"] or not owned_by_me(pid):
+            continue
+        cmd = f"taskset -a -cp {first.group(1)} {pid}"
+        say("agent", f"fallback, not in the estimate: $ {cmd}", "33")
+        if subprocess.run(cmd.split(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            moved.append(pid)
+    return moved
 
 
 def main():
@@ -139,24 +179,19 @@ def main():
         exp = finding.get("expected_p99_us") or {}
         c = finding.get("culprit") or {}
         say("µblame", f"p99 {fmt_us(before)}  ▲ {finding['finding']}: "
-                      f"{c.get('comm', 'cgroup quota')} ({c.get('pid', '-')}) on CPU {finding.get('cpu')}", "36")
+                      f"{c.get('comm', 'cgroup quota')} "
+                      f"(pids {', '.join(map(str, c.get('pids') or [c.get('pid', '-')]))}) on CPU {finding.get('cpu')}", "36")
         say("µblame", f"evidence: wait cpu {finding['evidence'].get('wait_cpu_share_pct', 0):.0f}% of latency, "
                       f"culprit explains {finding['evidence'].get('culprit_attributed_pct', 0):.0f}%", "36")
         say("µblame", f"fix: $ {finding['fix']}   estimate: p99 → {fmt_us(exp.get('after'))}", "36")
 
         say("agent", f"applying: $ {finding['fix']}", "35")
+        # Only the finding's own fix: it names every pid of the culprit (DI1 #49),
+        # and the estimate describes exactly that.
         applied = apply_fix(finding["fix"])
-        # the other neighbours on the same core get the same fix (one per stress-ng worker)
+        also_moved = []
         if applied and finding["finding"] == "cpu_contention":
-            for other in findings[1:]:
-                if other.get("finding") == "cpu_contention" and other.get("fix"):
-                    say("agent", f"applying: $ {other['fix']}", "35")
-                    apply_fix(other["fix"])
-            cpus = SAFE_TASKSET.match(finding["fix"]).group(1)
-            for pid in subprocess.run(["pgrep", "-s", str(os.getsid(stress.pid))], capture_output=True,
-                                      text=True).stdout.split():
-                subprocess.run(["taskset", "-a", "-cp", cpus, pid], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
+            also_moved = move_same_comm(os.getsid(stress.pid), finding)
         if not applied:
             return 2
 
@@ -175,7 +210,8 @@ def main():
         say("verdict", "no findings left" if not left else f"findings left: {', '.join(left)}", colour)
         print(json.dumps({"event": "fix_verdict", "finding": finding["finding"], "fix": finding["fix"],
                           "p99_before_us": before, "p99_estimated_us": target, "p99_after_us": after,
-                          "gain_pct": round(gain, 1), "verdict": verdict, "findings_left": left}))
+                          "gain_pct": round(gain, 1), "verdict": verdict, "findings_left": left,
+                          "also_moved": also_moved}))
         return 0 if ok else 1
     finally:
         os.killpg(stress.pid, signal.SIGTERM)

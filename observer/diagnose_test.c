@@ -57,7 +57,9 @@ int main(void)
 	CHECK(strstr(out,
 		     "\"event\":\"finding\",\"finding\":\"cpu_contention\""));
 	CHECK(strstr(out, "\"target_pid\":4242,\"cpu\":3"));
-	CHECK(strstr(out, "\"culprit\":{\"comm\":\"sh\",\"pid\":5121}"));
+	CHECK(strstr(
+		out,
+		"\"culprit\":{\"comm\":\"sh\",\"pid\":5121,\"pids\":[5121]}"));
 	CHECK(strstr(out, "\"messages_affected\":100"));
 	CHECK(strstr(out, "\"fix\":\"taskset -a -cp 0-2,4-7 5121\""));
 	CHECK(strstr(out, "\"before\":940.000,\"after\":null"));
@@ -88,6 +90,31 @@ int main(void)
 		CHECK(finish() == 1);
 		CHECK(strcmp(out, before) == 0);
 	}
+
+	/*
+	 * DI1 (#49): stress-ng --cpu 2, two pids with one comm -> one finding
+	 * naming both, and a fix that moves both.
+	 */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(50, 940, 855, 855, 855, 5121, "stress-ng-cpu");
+	add(50, 940, 855, 855, 855, 5122, "stress-ng-cpu");
+	CHECK(finish() == 1);
+	CHECK(strstr(out, "\"culprit\":{\"comm\":\"stress-ng-cpu\",\"pid\":"
+			  "5121,\"pids\":[5121,5122]}"));
+	CHECK(strstr(out, "\"messages_affected\":100"));
+	CHECK(strstr(out, "\"culprit_ran_us\":85500.000"));
+	CHECK(strstr(out, "\"fix\":\"taskset -a -cp 0-2,4-7 5121; "
+			  "taskset -a -cp 0-2,4-7 5122\""));
+
+	/* Different comms are never merged: two findings. */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(50, 940, 855, 855, 855, 5121, "sh");
+	add(50, 940, 855, 855, 855, 5122, "yes");
+	CHECK(finish() == 2);
+	CHECK(strstr(out, "\"pids\":[5121]}"));
+	CHECK(strstr(out, "\"pids\":[5122]}"));
 
 	/* Waits mostly unattributed and a cpu.max quota -> throttling. */
 	diagnose_start(4242);

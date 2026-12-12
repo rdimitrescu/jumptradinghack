@@ -6,6 +6,10 @@
  * message it delayed loses that culprit's run time inside the message's
  * wait_cpu, and p99 is recomputed. It is an estimate: it assumes nothing else
  * would take the freed CPU time and that the message's other delays stay.
+ *
+ * Culprits are grouped by comm (DI1, #49): "stress-ng --cpu 2" is two
+ * processes with one name, and the fix moves both, so the estimate removes
+ * both. Different comms are never merged.
  */
 #ifndef OBSERVER_RANK_H
 #define OBSERVER_RANK_H
@@ -14,6 +18,7 @@
 #include <stdio.h>
 
 #define RANK_COMM_LEN 16
+#define RANK_MAX_PIDS 16 /* pids listed per culprit group; more are not named */
 
 /* Adds one message. culprit_ran_ns == 0: no culprit (comm/pid/cpu ignored). */
 void rank_add(uint64_t latency_ns, const char *comm, uint32_t pid, uint32_t cpu,
@@ -26,7 +31,8 @@ size_t rank_messages(void);
  * Prints one line:
  * {"event":"fix_ranking","scope":"<scope>","confidence":"estimate",
  *  "messages":N,"p99_us":X,"fixes":[{"fix":"isolate CPU 3 from sh (pid N)",
- *  "culprit":{...},"p99_after_us":Y,"gain_us":Z,"gain_pct":P},...]}
+ *  "culprit":{...,"pids":[N]},"p99_after_us":Y,"gain_us":Z,"gain_pct":P},...]}
+ * A group of several pids reads "isolate CPU 3 from sh (pids N, M)".
  * Fixes are sorted by p99_after_us, best first. Prints nothing with no messages.
  * Then forgets the messages (rank_reset()).
  */

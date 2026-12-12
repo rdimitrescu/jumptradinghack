@@ -7,8 +7,9 @@
  *      and wait_cpu >= DIAG_MIN_WAIT_SHARE of the total latency.
  *   2. Coverage = sum(culprits_ran_us) / sum(wait_cpu_us) (A3's
  *      culprit_attributed_pct over the run). >= DIAG_MIN_COVERAGE: the CPU was
- *      busy with other tasks -> one cpu_contention finding per culprit pid
- *      that held >= DIAG_MIN_CULPRIT_SHARE of the wait (top DIAG_MAX_FINDINGS).
+ *      busy with other tasks -> one cpu_contention finding per culprit comm
+ *      (all its pids, DI1 #49) that held >= DIAG_MIN_CULPRIT_SHARE of the
+ *      wait (top DIAG_MAX_FINDINGS).
  *      Recorded: neighbour 1.00, quota 0.24.
  *   3. Under it, the CPU was mostly free while the consumer was runnable: if
  *      its cgroup (or an ancestor) has a cpu.max quota -> cpu_quota_throttling.
@@ -32,6 +33,7 @@
 #define DIAG_MAX_MSGS 4000000 /* ~200 MB; later messages are not kept */
 #define DIAG_MAX_CULPRITS 256
 #define DIAG_MAX_CPUS 4096
+#define DIAG_MAX_PIDS 16 /* pids named per culprit comm; more are not moved */
 
 static pid_t target;
 static struct diag_msg *msgs;
@@ -239,11 +241,23 @@ struct run_totals {
 	double wait_us, latency_us, culprits_us;
 };
 
+/* One culprit group: every pid seen with one comm (DI1, #49). */
+struct culprit_acc {
+	pid_t pid; /* the first pid seen */
+	pid_t pids[DIAG_MAX_PIDS];
+	size_t n_pids;
+	char comm[DIAG_COMM_LEN];
+	double ran_us, wait_us;
+	unsigned long long messages;
+};
+
+/* g: the contention finding's group (all its pids), NULL for a quota. */
 static void print_finding(FILE *out, const struct diag_finding *f,
 			  const struct run_totals *t, double culprit_ran_us,
-			  double after)
+			  double after, const struct culprit_acc *g)
 {
 	char cpus[1024];
+	size_t j;
 
 	fprintf(out,
 		"{\"event\":\"finding\",\"finding\":\"%s\","
@@ -259,7 +273,10 @@ static void print_finding(FILE *out, const struct diag_finding *f,
 	if (f->kind == DIAG_CPU_CONTENTION) {
 		fputs(",\"culprit\":{\"comm\":", out);
 		print_json_str(out, f->culprit_comm, DIAG_COMM_LEN);
-		fprintf(out, ",\"pid\":%d}", f->culprit_pid);
+		fprintf(out, ",\"pid\":%d,\"pids\":[", f->culprit_pid);
+		for (j = 0; j < g->n_pids; j++)
+			fprintf(out, "%s%d", j ? "," : "", g->pids[j]);
+		fputs("]}", out);
 	} else {
 		fputs(",\"culprit\":null,\"cgroup\":{\"path\":", out);
 		print_json_str(out, cg_path, sizeof(cg_path));
@@ -281,7 +298,12 @@ static void print_finding(FILE *out, const struct diag_finding *f,
 
 	if (f->kind == DIAG_CPU_CONTENTION &&
 	    other_cpus(f->cpu, cpus, sizeof(cpus))) {
-		fprintf(out, "\"taskset -a -cp %s %d\"", cpus, f->culprit_pid);
+		/* One taskset per pid of the group, joined with "; ". */
+		fputc('"', out);
+		for (j = 0; j < g->n_pids; j++)
+			fprintf(out, "%staskset -a -cp %s %d", j ? "; " : "",
+				cpus, g->pids[j]);
+		fputc('"', out);
 	} else if (f->kind == DIAG_CPU_QUOTA_THROTTLING) {
 		/* Lift the quota, keep the period: "max <period>". */
 		const char *period = strchr(cg_cpu_max, ' ');
@@ -301,13 +323,6 @@ static void print_finding(FILE *out, const struct diag_finding *f,
 	fputs("},\"confidence\":\"estimate\"}\n", out);
 }
 
-struct culprit_acc {
-	pid_t pid;
-	char comm[DIAG_COMM_LEN];
-	double ran_us, wait_us;
-	unsigned long long messages;
-};
-
 static int cmp_acc(const void *a, const void *b)
 {
 	double x = ((const struct culprit_acc *)a)->ran_us;
@@ -316,8 +331,11 @@ static int cmp_acc(const void *a, const void *b)
 	return x > y ? -1 : x < y;
 }
 
-/* The CPU most of `pid`'s messages waited on (pid 0: all with a wait). */
-static int mode_cpu(pid_t pid)
+/*
+ * The CPU most of `comm`'s messages waited on (NULL: all with a wait). The
+ * target and the observer are never part of a culprit group.
+ */
+static int mode_cpu(const char *comm)
 {
 	static unsigned int count[DIAG_MAX_CPUS];
 	unsigned int best = 0;
@@ -329,8 +347,11 @@ static int mode_cpu(pid_t pid)
 		const struct diag_msg *m = &msgs[i];
 
 		if (m->culprit_cpu >= DIAG_MAX_CPUS ||
-		    (pid ? m->culprit_pid != pid || !m->culprit_ran_us
-			 : m->wait_cpu_us < DIAG_MIN_AVG_WAIT_US))
+		    (comm ? !m->culprit_ran_us || m->culprit_pid == target ||
+				     m->culprit_pid == getpid() ||
+				     strncmp(m->culprit_comm, comm,
+					     DIAG_COMM_LEN - 1)
+			  : m->wait_cpu_us < DIAG_MIN_AVG_WAIT_US))
 			continue;
 		if (++count[m->culprit_cpu] > best) {
 			best = count[m->culprit_cpu];
@@ -343,7 +364,7 @@ static int mode_cpu(pid_t pid)
 static int find_contention(FILE *out, const struct run_totals *t)
 {
 	static struct culprit_acc acc[DIAG_MAX_CULPRITS];
-	size_t n_acc = 0, i, j;
+	size_t n_acc = 0, i, j, k;
 	pid_t self = getpid();
 	int found = 0;
 	double after;
@@ -354,7 +375,9 @@ static int find_contention(FILE *out, const struct run_totals *t)
 		if (!m->culprit_ran_us || m->culprit_pid == target ||
 		    m->culprit_pid == self)
 			continue;
-		for (j = 0; j < n_acc && acc[j].pid != m->culprit_pid; j++)
+		for (j = 0; j < n_acc && strncmp(acc[j].comm, m->culprit_comm,
+						 DIAG_COMM_LEN - 1);
+		     j++)
 			;
 		if (j == n_acc) {
 			if (n_acc == DIAG_MAX_CULPRITS)
@@ -365,6 +388,11 @@ static int find_contention(FILE *out, const struct run_totals *t)
 			acc[j].comm[DIAG_COMM_LEN - 1] = 0;
 			n_acc++;
 		}
+		for (k = 0;
+		     k < acc[j].n_pids && acc[j].pids[k] != m->culprit_pid; k++)
+			;
+		if (k == acc[j].n_pids && k < DIAG_MAX_PIDS)
+			acc[j].pids[acc[j].n_pids++] = m->culprit_pid;
 		acc[j].ran_us += m->culprit_ran_us;
 		acc[j].wait_us += m->wait_cpu_us;
 		acc[j].messages++;
@@ -383,13 +411,13 @@ static int find_contention(FILE *out, const struct run_totals *t)
 
 		if (acc[i].ran_us < DIAG_MIN_CULPRIT_SHARE * t->wait_us)
 			break; /* sorted: the rest are smaller */
-		f.cpu = mode_cpu(acc[i].pid);
+		f.cpu = mode_cpu(acc[i].comm);
 		memcpy(f.culprit_comm, acc[i].comm, DIAG_COMM_LEN);
 		/* B's best fix is the top culprit's; NAN = "after":null. */
 		after = i == 0 && rank_best_p99_after_us() >= 0
 				? rank_best_p99_after_us()
 				: NAN;
-		print_finding(out, &f, t, acc[i].ran_us, after);
+		print_finding(out, &f, t, acc[i].ran_us, after, &acc[i]);
 		found++;
 	}
 	return found;
@@ -420,8 +448,8 @@ static int find_quota(FILE *out, const struct run_totals *t)
 		}
 	f.avg_wait_cpu_us =
 		f.messages_affected ? wait / f.messages_affected : 0;
-	f.cpu = mode_cpu(0);
-	print_finding(out, &f, t, 0, NAN);
+	f.cpu = mode_cpu(NULL);
+	print_finding(out, &f, t, 0, NAN, NULL);
 	return 1;
 }
 

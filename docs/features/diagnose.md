@@ -8,7 +8,7 @@ The same JSON line format serves people, CI and agents (G):
 
 ```json
 {"event":"finding","finding":"cpu_contention","target_pid":386699,"cpu":3,
- "culprit":{"comm":"sh","pid":386691},
+ "culprit":{"comm":"sh","pid":386691,"pids":[386691]},
  "evidence":{"messages":100,"messages_affected":100,"avg_wait_cpu_us":186.557,
              "wait_cpu_share_pct":68.9,"culprit_attributed_pct":100.0,
              "culprit_ran_us":18655.716},
@@ -37,15 +37,15 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | `finding` | `cpu_contention` or `cpu_quota_throttling` (below). |
 | `target_pid` | The observed process. |
 | `cpu` | The CPU the consumer waited on. For contention it is where most of the culprit's messages waited. For a quota it is the CPU most delayed messages ran on. |
-| `culprit` | `{"comm","pid"}` of the task to move (pid = tgid). `null` for a quota: no task is to blame. |
+| `culprit` | `{"comm","pid","pids"}` of the task to move (pid = tgid). Culprits are grouped by `comm` (DI1, #49): `pids` lists every pid seen with that comm (at most 16), `pid` is the first one, kept for older readers. `null` for a quota: no task is to blame. |
 | `cgroup` | Quota only: `{"path","cpu_max"}`, the cgroup v2 that holds the quota and its `cpu.max`. |
 | `evidence.messages` | Messages in the run. |
-| `evidence.messages_affected` | Contention: messages where this pid was the top culprit. Quota: messages with `wait_cpu` ≥ 20 µs. |
+| `evidence.messages_affected` | Contention: messages where a pid of this comm was the top culprit. Quota: messages with `wait_cpu` ≥ 20 µs. |
 | `evidence.avg_wait_cpu_us` | Average `wait_cpu` over the affected messages. |
 | `evidence.wait_cpu_share_pct` | Σ `wait_cpu` / Σ latency over the run. |
 | `evidence.culprit_attributed_pct` | Σ `culprits_ran_us` / Σ `wait_cpu`: how much of the waiting A3 put a name on. |
-| `evidence.culprit_ran_us` | Contention only: the culprit's run time on the CPU while the consumer waited. |
-| `fix` | A command a person can run. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
+| `evidence.culprit_ran_us` | Contention only: the culprit group's run time on the CPU while the consumer waited. |
+| `fix` | A command a person can run. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads), one per pid of the group, joined with `; ` (`taskset -a -cp 0-2,4-19 5121; taskset -a -cp 0-2,4-19 5122`). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
 | `expected_p99_us.before` | p99 latency of the run (same rank as the Sample's `p99`). |
 | `expected_p99_us.after` | p99 without the culprit, from B (`rank_best_p99_after_us()`, `observer/rank.h`). Only the top `cpu_contention` finding gets it, since B's number belongs to its best-ranked culprit. It is `null` for other findings and for a quota: B models removing a task, not lifting a quota. |
 | `confidence` | Always `"estimate"`. Nothing is applied automatically; G re-runs the observer to check the fix. |
@@ -68,9 +68,10 @@ scenarios (`results/scenarios/`, F #14):
    io-intensive's baseline silent: its 469 µs of waiting is noise next to 94 ms
    of queueing.
 2. **Was the CPU busy with someone else?** If attributed ≥ 50 %, the finding is
-   **`cpu_contention`**. One finding is printed per culprit pid that held at
-   least 20 % of all `wait_cpu`, at most 3. The target's own pid and the observer
-   are never named.
+   **`cpu_contention`**. One finding is printed per culprit comm (all its pids
+   together) that held at least 20 % of all `wait_cpu`, at most 3. The target's
+   own pid and the observer are never named. Tasks with different comms are never
+   merged.
 3. **Otherwise the CPU was mostly free** while the consumer was runnable. That
    happens when its cgroup has a CPU quota and the kernel throttled it (CFS
    bandwidth). D reads `/proc/<pid>/cgroup` and walks up the tree to the first
@@ -175,6 +176,55 @@ but never printed. Summed over every syscall, the totals' counts still equal the
 sum of the required `syscall_count` key: 180 = 180 (market-data) and 30148 =
 30148 (io-intensive).
 
+## Grouping by command (DI1, #49)
+
+`stress-ng --cpu 2` is two worker processes with one name. Ranked per pid, B and
+D estimated removing **one** worker while the agent loop (G) moved **both**, so
+the estimate and the rerun disagreed (961 µs estimated, 431 µs measured, see
+`agent-loop.md`). B (`rank.c`) and D now key culprits by `comm`: the group's run
+time is the sum over its pids, B's counterfactual removes all of them, and the
+fix moves all of them:
+
+```json
+"culprit":{"comm":"stress-ng-cpu","pid":5121,"pids":[5121,5122]},
+"fix":"taskset -a -cp 0-2,4-19 5121; taskset -a -cp 0-2,4-19 5122"
+```
+
+B's `fix_ranking` fixes read `isolate CPU 3 from stress-ng-cpu (pids 5121, 5122)`
+and carry the same `pids` list (one pid still reads `(pid N)`). `rank_test` and
+`diagnose_test` check that two pids with one comm form one group whose gain is
+removing both, and that different comms stay apart.
+
+`tools/agent_loop.py` accepts the `; `-joined fix: every part must match the
+`taskset` allowlist and name a pid the user owns, or nothing is applied. It
+applies the finding's own fix only. As a visible fallback it then moves other
+processes of the neighbour's session that have the culprit's comm and are still
+allowed on the finding's CPU, and lists them in the verdict as `"also_moved"`, so
+a gap between estimate and rerun is explained instead of hidden.
+
+Real run (dev machine, CPU 19, other workers running workloads at the same time;
+stress-ng is not installed there, so two `taskset -c 19 sh -c 'while :; do :; done'`
+loops stood in for it):
+
+```json
+{"event":"finding","finding":"cpu_contention","target_pid":574744,"cpu":19,
+ "culprit":{"comm":"sh","pid":574731,"pids":[574731]},
+ "evidence":{"messages":100,"messages_affected":100,"avg_wait_cpu_us":343.838,
+             "wait_cpu_share_pct":80.0,"culprit_attributed_pct":100.0,"culprit_ran_us":34383.755},
+ "fix":"taskset -a -cp 0-18 574731","expected_p99_us":{"before":452.476,"after":149.408},
+ "confidence":"estimate"}
+```
+
+Only one of the two loops is named: market-data sends its 100 messages in one
+burst, so the whole run is a single ~3.3 ms wait behind one loop, and A3 names the
+same pid for all 100 messages. The agent loop's three runs therefore all used the
+fallback (`"also_moved":[<the other loop>]`): p99 4.44 ms → 68 µs, 3.51 ms → 75 µs,
+3.47 ms → 42 µs, all FIXED with no findings left, against estimates of 1.13 ms,
+205 µs and 189 µs (the estimate covers one loop, the agent moved two). Real
+`stress-ng --cpu 2` workers time-slice the core across the run (scenarios doc:
+ran/wait 0.52), so both pids should appear in one finding; that acceptance run is
+still to be done once stress-ng is installed (#49 stays open for it).
+
 ## What it shows
 
 - **One line per cause, with its proof.** The noisy-neighbour run produces a
@@ -196,6 +246,9 @@ sum of the required `syscall_count` key: 180 = 180 (market-data) and 30148 =
 - Only CPU causes (A2's `wait_cpu`) are diagnosed. `queued` (a slow consumer) and
   `kernel` time have no finding yet.
 - A quota on a cgroup v1 hierarchy is not read (v2 only).
+- A culprit group lists at most 16 pids; more pids of one comm are summed but
+  not named (nor moved by the fix). Grouping is by comm only, not by cgroup or
+  parent: two unrelated processes with one name form one group.
 - `taskset` moves the culprit off the CPU. If the culprit is pinned on purpose
   (or is the producer), isolating the consumer's CPU is the other way to apply
   the same fix.
