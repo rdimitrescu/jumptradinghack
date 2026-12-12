@@ -233,7 +233,12 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 		cost_print_keys(syscalls, blame_last_messages()); /* C keys */
 	}
 	printf("}\n");
-	fflush(stdout);
+	/*
+	 * The reader went away (e.g. q in the TUI, or `| head`): stop like
+	 * on Ctrl-C, so the launched workload is terminated and reaped.
+	 */
+	if (fflush(stdout) || ferror(stdout))
+		stopping = 1;
 }
 
 static long long now_ms(void)
@@ -376,6 +381,8 @@ int main(int argc, char **argv)
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
+	/* A closed stdout is handled in print_sample(), not by dying. */
+	signal(SIGPIPE, SIG_IGN);
 	if (opts.latency) {
 		struct blame_cfg bc = {
 			.breakdown = opts.breakdown,
