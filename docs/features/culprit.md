@@ -101,8 +101,33 @@ seen on the CI kernel).
 
 ## Acceptance result
 
-Pending: `sudo -n` is refused for this worktree's Bazel output path, so the
-noisy-neighbour run could not be done on the agent's machine yet.
+Dev machine (20 CPUs, kernel 7.0.0-1007-vmware), `sudo -n`, market-data/unix,
+consumer pinned to CPU 3, 100 messages:
+
+| | clean | busy loop (`sh`, pid 346290) on CPU 3 |
+| --- | --- | --- |
+| latency p50 | 30 µs | ~940 µs |
+| avg `wait_cpu` | 0.014 µs | 855 µs |
+| culprit | none | **`sh` pid 346290, all 100 messages** |
+| `culprit_attributed_pct` | 0 | **100.0** |
+
+One event of the noisy run:
+
+```json
+{"event":"message","tid":346300,"cpu":3,"symbol":"TSLA","latency_us":940.578,
+ "queued_us":84.496,"wait_cpu_us":855.502,"kernel_us":0.580,
+ "culprit":{"comm":"sh","pid":346290,"tid":346290,"cpu":3,"ran_us":855.502},
+ "culprits_ran_us":855.502}
+```
+
+And its Sample:
+
+```json
+"top_culprits":[{"comm":"sh","pid":346290,"tid":346290,"ran_us":85532.770,"messages":100}],
+"culprit_attributed_pct":100.0
+```
+
+The pid named is the busy loop's own pid, and all of `wait_cpu` is put on it.
 
 ## What it shows
 
