@@ -237,6 +237,9 @@ def render_ranking(e):
     t = Text()
     t.append("fix ranking", style="bold cyan")
     t.append(f" ({e.get('confidence', '')}), p99 now {fmt_us(e.get('p99_us', 0))}:")
+    if not e.get("fixes"):
+        t.append("\n   nothing to fix: no culprit held the consumer's CPU. ", style="green")
+        t.append("The latency is the consumer's own pace (queueing).", style="dim")
     for i, f in enumerate(e.get("fixes", [])[:4], 1):
         t.append(f"\n   {i}. {f.get('fix', '?')}")
         t.append(f"   p99 → {fmt_us(f.get('p99_after_us', 0))}", style="green")
