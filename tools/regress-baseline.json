@@ -1,0 +1,17 @@
+{
+  "net-consumer": {
+    "kernel": "7.0.0-1007-vmware",
+    "messages": 10000,
+    "recorded": "2026-12-12T13:07:56+0200",
+    "runs": 3,
+    "syscall_count": 20266,
+    "syscall_errors": 2,
+    "syscalls_per_msg": 2.0266,
+    "syscalls_per_msg_range": [
+      2.0266,
+      2.0266
+    ],
+    "target": "net-iovec",
+    "wall_s": 0.3073574310001277
+  }
+}

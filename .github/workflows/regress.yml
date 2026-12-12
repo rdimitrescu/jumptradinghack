@@ -1,0 +1,41 @@
+# E (#13): regression test on per-message counts. Runs io-intensive consumers
+# under the observer (launch mode) and compares syscalls/msg with the committed
+# baseline tools/regress-baseline.json; see docs/features/regression-test.md.
+# Runner setup as in smoke.yml (passwordless sudo, BTF, tracepoint BPF).
+name: regress
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  counts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang, libbpf and bpftool
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang libbpf-dev
+          if ! sudo apt-get install -y -q "linux-tools-$(uname -r)" linux-tools-common; then
+            curl -fsSL https://github.com/libbpf/bpftool/releases/download/v7.5.0/bpftool-v7.5.0-amd64.tar.gz |
+              sudo tar -xz -C /usr/local/sbin
+            sudo chmod +x /usr/local/sbin/bpftool
+          fi
+          PATH="$PATH:/usr/sbin:/usr/local/sbin" bpftool version
+
+      - name: Gate: net-consumer (net-sock-iovec) vs baseline must PASS
+        run: tools/regress.py check --target net-iovec --name net-consumer --runs 3
+
+      - name: Demo: net-sock as a new version of net-consumer must FAIL (exit 1)
+        # Exit 1 = regression detected, as intended; 0 or 2 (run error) fail the job.
+        run: |
+          rc=0
+          tools/regress.py check --target io-net --name net-consumer --runs 3 || rc=$?
+          echo "regress.py exit status: $rc (expected 1)"
+          test "$rc" -eq 1
