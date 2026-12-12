@@ -24,6 +24,7 @@
 #include "diagnose.h"
 #include "observer.h"
 #include "observer.skel.h"
+#include "sched_api.h"
 #include "stats.h"
 
 static volatile sig_atomic_t stopping;
@@ -232,6 +233,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 			syscalls += s->duration_hist[b];
 		cost_print_keys(syscalls, blame_last_messages()); /* C keys */
 	}
+	if (opts.sched)
+		sched_print_keys(); /* I05/I06 keys */
 	printf("}\n");
 	/*
 	 * The reader went away (e.g. q in the TUI, or `| head`): stop like
@@ -401,6 +404,12 @@ int main(int argc, char **argv)
 			fprintf(stderr, "Per-message latency unavailable; "
 					"continuing with syscall stats only\n");
 	}
+	/* I05/I06 (#21, #22): CPU time, switches, migrations, behind --sched. */
+	if (opts.sched && sched_open(pid)) {
+		fprintf(stderr, "Scheduler stats unavailable; continuing "
+				"without --sched\n");
+		opts.sched = false;
+	}
 	/* C (#11): the observer's own cost, behind --cost. */
 	if (opts.cost) {
 		if (cost_open())
@@ -408,6 +417,7 @@ int main(int argc, char **argv)
 					"continuing without --cost\n");
 		cost_add_object(skel->obj);
 		cost_add_object(blame_object());
+		cost_add_object(sched_object());
 	}
 	/* run.sh waits for this line, so it is printed even with -q. */
 	if (!opts.tui)
@@ -457,6 +467,7 @@ out:
 	}
 	cost_close();
 	blame_close();
+	sched_close();
 	if (tui > 0) {
 		/* EOF tells the TUI the run is over; it stays up until Ctrl-C. */
 		fclose(stdout);

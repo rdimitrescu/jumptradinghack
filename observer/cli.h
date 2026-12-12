@@ -18,6 +18,7 @@ struct cli_opts {
 	bool cost;	/* C: the observer's own cost */
 	bool diagnose;	/* D: structured findings */
 	bool rank;	/* B: fix ranking */
+	bool sched;	/* I05/I06: CPU time, context switches, migrations */
 
 	/* FILTERS: only drop message event lines; Samples always print */
 	double slower_than_us; /* 0 = no filter */

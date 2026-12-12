@@ -14,7 +14,7 @@ ublame PID                         (assignment form, used by run.sh)
 | Group | Flags |
 | ----- | ----- |
 | Target | `-- COMMAND` (launch mode, F99), `-p/--pid PID` |
-| Features | `--latency` (A1), `--breakdown` (A2), `--culprit` (A3), `--cost` (C), `--diagnose` (D), `--rank` (B), `--all` |
+| Features | `--latency` (A1), `--breakdown` (A2), `--culprit` (A3), `--cost` (C), `--diagnose` (D), `--rank` (B), `--sched` (I05/I06), `--all` |
 | Filters | `--slower-than T` (`50us`, `2ms`, `1s`; bare number = µs), `--symbol SYM` |
 | Output | `--tui` (live view instead of JSON, see below), `-i/--interval T` (default 1s), `-d/--duration T`, `-o/--output FILE`, `-q/--quiet`, `-v/--verbose`, `-h/--help` |
 

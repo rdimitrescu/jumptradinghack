@@ -46,6 +46,9 @@ void cli_usage(FILE *f, const char *prog)
 		"      --cost             the observer's own cost (C)\n"
 		"      --diagnose         structured findings (D)\n"
 		"      --rank             fix ranking, counterfactual p99 (B)\n"
+		"      --sched            CPU time, cpu_percent, context "
+		"switches,\n"
+		"                         CPU migrations (I05/I06)\n"
 		"      --all              every feature above\n"
 		"\n"
 		"FILTERS (drop message event lines only)\n"
@@ -119,6 +122,7 @@ enum {
 	OPT_COST,
 	OPT_DIAGNOSE,
 	OPT_RANK,
+	OPT_SCHED,
 	OPT_ALL,
 	OPT_SLOWER,
 	OPT_SYMBOL,
@@ -135,6 +139,7 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 		{"cost", no_argument, NULL, OPT_COST},
 		{"diagnose", no_argument, NULL, OPT_DIAGNOSE},
 		{"rank", no_argument, NULL, OPT_RANK},
+		{"sched", no_argument, NULL, OPT_SCHED},
 		{"all", no_argument, NULL, OPT_ALL},
 		{"slower-than", required_argument, NULL, OPT_SLOWER},
 		{"symbol", required_argument, NULL, OPT_SYMBOL},
@@ -173,6 +178,7 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 		case OPT_ALL:
 			o->latency = o->breakdown = o->culprit = true;
 			o->cost = o->diagnose = o->rank = true;
+			o->sched = true;
 			break;
 		case OPT_CULPRIT:
 			o->culprit = true;
@@ -187,6 +193,9 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 			break;
 		case OPT_COST:
 			o->cost = true;
+			break;
+		case OPT_SCHED:
+			o->sched = true;
 			break;
 		case OPT_DIAGNOSE:
 			/* D classifies A3's culprits; B fills "after" */
@@ -268,9 +277,11 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 			return CLI_ERROR;
 		}
 		/* Without a feature flag, the TUI shows everything (= --all). */
-		if (!o->latency && !o->cost && !o->diagnose && !o->rank) {
+		if (!o->latency && !o->cost && !o->diagnose && !o->rank &&
+		    !o->sched) {
 			o->latency = o->breakdown = o->culprit = true;
 			o->cost = o->diagnose = o->rank = true;
+			o->sched = true;
 		}
 	}
 

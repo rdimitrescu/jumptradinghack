@@ -45,10 +45,23 @@ static void test_features_imply(void)
 
 	CHECK(parse(ARGC(ARGV("--all", "-p", "7")), b, &o) == CLI_OK);
 	CHECK(o.latency && o.breakdown && o.culprit && o.cost && o.diagnose &&
-	      o.rank);
+	      o.rank && o.sched);
 
 	CHECK(parse(ARGC(ARGV("--cost", "-p", "7")), c, &o) == CLI_OK);
-	CHECK(o.cost && !o.latency);
+	CHECK(o.cost && !o.latency && !o.sched);
+}
+
+static void test_sched(void)
+{
+	struct cli_opts o;
+	char **a = ARGV("--sched", "-p", "7");
+	char **b = ARGV("-p", "7");
+
+	CHECK(parse(ARGC(ARGV("--sched", "-p", "7")), a, &o) == CLI_OK);
+	CHECK(o.sched && !o.latency && !o.cost);
+
+	CHECK(parse(ARGC(ARGV("-p", "7")), b, &o) == CLI_OK);
+	CHECK(!o.sched); /* off by default: required Sample only */
 }
 
 static void test_filters_and_output(void)
@@ -129,6 +142,7 @@ int main(void)
 	devnull = fopen("/dev/null", "w");
 	test_assignment_forms();
 	test_features_imply();
+	test_sched();
 	test_filters_and_output();
 	test_tui();
 	test_durations();

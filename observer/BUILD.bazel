@@ -65,6 +65,31 @@ cc_library(
     includes = ["."],
 )
 
+# I05/I06 (#21, #22): CPU time, context switches, migrations (--sched).
+genrule(
+    name = "sched_bpf_o",
+    srcs = [
+        "sched.bpf.c",
+        "sched.h",
+        ":vmlinux_h",
+    ],
+    outs = ["sched.bpf.o"],
+    cmd = "clang -g -O2 -target bpf -I$(RULEDIR) -c $(location sched.bpf.c) -o $@",
+)
+
+genrule(
+    name = "sched_skel_h",
+    srcs = [":sched_bpf_o"],
+    outs = ["sched.skel.h"],
+    cmd = SET_PATH + BPFTOOL + " gen skeleton $(location :sched_bpf_o) > $@",
+)
+
+cc_library(
+    name = "sched_skel",
+    hdrs = [":sched_skel_h"],
+    includes = ["."],
+)
+
 cc_binary(
     name = "observer",
     srcs = [
@@ -75,6 +100,9 @@ cc_binary(
         "cost.h",
         "main.c",
         "observer.h",
+        "sched.c",
+        "sched.h",
+        "sched_api.h",
     ],
     copts = [
         "-Wall",
@@ -87,6 +115,7 @@ cc_binary(
         ":diagnose",
         ":observer_skel",
         ":rank",
+        ":sched_skel",
         ":stats",
     ],
 )
