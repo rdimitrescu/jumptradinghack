@@ -71,19 +71,25 @@ Needs Python 3 and `rich`, no root.
 │   NVDA                       5.17 ms            1.53 ms              3.64 ms           4.3 µs   stress-ng-cpu                  │
 ```
 
-## Keys and themes
+## Look (v2, instrument style)
 
-Borrowed from `adbtop` (a ratatui TUI for Android), adapted to a read-only view:
-a key-hint bar at the bottom, and keys read from `/dev/tty` (stdin is the JSON stream).
+Redesigned after instrument-style terminal tools (dense panels, braille line charts
+with a time axis, heatmaps, tables with inline bars, page tabs, a key bar), with
+µblame's own data. Overview page, read top-left to bottom-right: how bad → why →
+who → what to do.
 
-| Key | Action |
-| --- | ------ |
-| `q` | quit |
-| `space` | pause the display (data keeps being read; resume shows the current state) |
-| `t` | next theme: default, gruvbox, nord, mono (for projectors) |
-| `?` | help: what each panel means |
+| Panel | Shows |
+| ----- | ----- |
+| Message latency | braille line of each message's latency over time (max per time slice), y axis, and a **cause strip** under it: the part that dominated at each moment (amber queued, red waiting for a CPU, blue kernel) |
+| Now | p50 / p99 / max, the split in %, the required syscall histogram, BPF cost per message |
+| Latency heatmap | log latency × time, brighter = more messages |
+| Culprits | who held the consumer's core, messages, run time, share bar, coverage gauge (warns under 50 %: quota throttling?) |
+| Slowest messages | symbol, latency, queued / wait cpu / kernel and a stacked breakdown bar, culprit |
+| Diagnosis & fixes | D's findings with the `$ fix` command and expected p99, B's fix ranking ("not worth it" under 5 %) |
 
-The latency panel shows a sparkline of the **latency of each message, oldest → newest**
-(last 44 messages), so a short run still shows its shape: in the neighbour scenario it
-jumps from ~3 ms to ~7 ms when stress-ng takes the core for its time slice.
-Checked in a pseudo-terminal: `t`, `space`, `?` and `q` take effect; `q` leaves no process.
+Pages: `1` Overview, `2` Messages (40 slowest), `3` Help. Keys: `space` pause, `t` theme
+(amber, nord, mono for projectors), `q` quit. `--once --page N --theme NAME` prints one frame.
+
+![neighbour scenario](img/tui-neighbour.png)
+
+![io-intensive baseline](img/tui-io.png)
