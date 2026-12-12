@@ -36,6 +36,7 @@ quota=${QUOTA:-1%}
 out=${OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/ublame-demo}
 cols=${COLUMNS:-160}
 uid=$(id -u)
+show=${out/#$HOME/\~} # paths as printed (a recorded transcript holds no home directory)
 
 ok() { printf '  \033[32m✓\033[0m %s\n' "$1"; }
 die() {
@@ -62,7 +63,7 @@ else
 	ok "agent loop: the scripted agent (--agent not built)"
 fi
 mkdir -p "$out"
-ok "JSON of every step saved in $out"
+ok "JSON of every step saved in $show"
 
 step() {
 	printf '\n\033[1;44m %s \033[0m\n' "$1"
@@ -129,7 +130,7 @@ observe() {
 		fi
 		printf '  no %s finding in run %d (the interference missed this run): again\n' "$expect" "$try"
 	done
-	printf '  saved: %s (findings: %s)\n' "$out/$name.jsonl" \
+	printf '  saved: %s (findings: %s)\n' "$show/$name.jsonl" \
 		"$(grep -o '"finding":"[a-z_]*"' "$out/$name.jsonl" | cut -d'"' -f4 | paste -sd, - | grep . || echo none)"
 }
 
@@ -169,10 +170,10 @@ step "5. The loop: an agent applies the fix, µblame checks it" \
 if $auto; then
 	tools/agent_loop.py --cpu "$cpu" --tui | tee "$out/5-loop.txt" || true
 	grep '"event": *"fix_verdict"' "$out/5-loop.txt" >"$out/5-loop.jsonl" || true # the before/after panel
-	printf '  saved: %s\n' "$out/5-loop.jsonl"
+	printf '  saved: %s\n' "$show/5-loop.jsonl"
 else
 	tools/agent_loop.py --cpu "$cpu" --tui || true
 fi
 
-printf '\n  replay offline: tools/tui.py %s/<step>.jsonl --replay\n' "$out"
+printf '\n  replay offline: tools/tui.py %s/<step>.jsonl --replay\n' "$show"
 printf '\n\033[1;42m µblame: why each message was slow, what to fix first, at a cost it measures itself. \033[0m\n'

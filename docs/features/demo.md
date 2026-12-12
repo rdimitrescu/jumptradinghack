@@ -61,5 +61,5 @@ Then commit `results/` with the commit it was built from.
 
 ## Status
 
-- Demo script: TUI-first (DI13, #61), checked with `--auto`. `demo/expected-output.txt` still holds the transcript of the earlier version and is re-recorded once DI13 is on `main`.
+- Demo script: TUI-first (DI13, #61), checked with `--auto`; `demo/expected-output.txt` re-recorded with `CPU=7 demo/demo.sh --auto`.
 - Final run: script ready; to be run after the freeze (this issue stays open until then).

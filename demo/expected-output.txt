@@ -1,163 +1,396 @@
+[1mwarm-up[0m
+  [32m✓[0m bazel build //...
+  [32m✓[0m sudo -n observer
+  [32m✓[0m python3 + rich
+  [32m✓[0m CPU 7 for the consumer and the neighbour
+  [32m✓[0m agent loop: the scripted agent (--agent not built)
+  [32m✓[0m JSON of every step saved in ~/.cache/ublame-demo
 
-[1;44m 1. The required observer is blind [0m
-  cpu-intensive/shm: the consumer runs at 100 % CPU for over a minute...
-  ...and the syscall observer the assignment asks for sees almost nothing:
-  68 Samples (seconds), 8 syscalls in total
-  Data moves through shared memory: no syscall, no kernel crossing.
-  A histogram of syscalls cannot say why this process is slow.
+[1;44m 1. Clean run: market-data/unix, consumer on CPU 7, nothing else there [0m
+  µblame reads each message's timestamp from the packet in the kernel and splits
+  its latency: queued / waiting for a CPU / kernel delivery. Findings come at the end.
+                                                                                                                                                                
+  ● µblame  1 Overview  2 Messages  3 Help    EXITED  0s   target pid 660241   ·   100 msgs · 1 samples · 180 syscalls                                          
+ ┌─  Message latency over time  ──────────────────────────────────────────────────────────────┐┌─  Now  ──────────────────────────────────────────────────────┐ 
+ │   72.5µs                                                                                   ││ LATENCY  100 messages                                        │ 
+ │                                                                                      ⢀⣠⠄⠴⠒ ││   p50       44.3µs                                           │ 
+ │                                                                               ⣀⢀⡤⠠⠖⠘⠉⠈     ││   p99       65.4µs                                           │ 
+ │                                                                       ⢀⢀⡄⠤⠆⠒⠃⠉⠁            ││   p99.9     65.9µs                                           │ 
+ │                                                                ⣀⢠⠄⠖⠂⠋⠈⠉                    ││   max       65.9µs                                           │ 
+ │                                                 ⣀⢠⠴⠐⠂⠋⠸⠤⠰⠆⠴⠂⠚⠈⠁⠁                           ││                                                              │ 
+ │                                        ⣀⢀⡄⠤⠰⠂⠋⠈⠁⠁                                          ││ WHY  (share of the latency, avg per message)                 │ 
+ │   36.3µs                          ⡄⠆⠚⠈⠁⠁                                                   ││   ████████████████████  97.8%  waiting in the queue          │ 
+ │                            ⢀⣀⢠⠠⠖  ⠃                                                        ││ 42.5µs                                                       │ 
+ │                    ⢀⡀⡤⠠⠠⠆⠚⠈⠈                                                               ││                          0.0%  waiting for a CPU             │ 
+ │                  ⡆⠘⠈                                                                       ││ 0.0µs                                                        │ 
+ │                  ⡇                                                                         ││                          2.2%  kernel delivery               │ 
+ │          ⠁       ⠁                                                                         ││ 0.9µs                                                        │ 
+ │        0                                                                                   ││   µblame no findings: nothing to fix                         │ 
+ │    cause ▀       ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ││                                                              │ 
+ │          +0                                  +86µs                                  +173µs ││ SYSCALLS 180 (errors 6) in the last Sample                   │ 
+ │          ▀ queued   ▀ wait cpu   ▀ kernel   dominant part of the latency at each moment    ││   <10µs  <100µs  <1ms  <10ms  ≥10ms                          │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  How latency is distributed  ─────────────────────────────────────────────────────────────┐┌─  Culprits  ─────────────────────────────────────────────────┐ 
+ │          LATENCY  MESSAGES                                                        %        ││ nobody took the consumer's core                              │ 
+ │   5.0µs – 10.0µs  █                                                              1%        ││ (no CPU waits to attribute)                                  │ 
+ │  10.0µs – 20.0µs  █                                                              3%        ││                                                              │ 
+ │  20.0µs – 50.0µs  ██████████████████████████████                                62%  ← p50 ││                                                              │ 
+ │ 50.0µs – 100.0µs  ████████████████                                              34%  ← p99 ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  Slowest messages · what each one was waiting for  ───────────────────────────────────────┐┌─  Diagnosis & fixes  ────────────────────────────────────────┐ 
+ │ SYMBOL         LATENCY  ■queued ■wait cpu ■kernel              MOSTLY            CULPRIT   ││ ✓ no findings (--diagnose, end of run)                       │ 
+ │ F               65.9µs  ████████████████████████                99% queued                 ││ FIX RANKING p99 now 65.4µs                                   │ 
+ │ GOOGL           65.4µs  ████████████████████████                99% queued                 ││   nothing to fix: nobody held the consumer's CPU;            │ 
+ │ NVDA            64.9µs  ████████████████████████                99% queued                 ││   the latency is its own pace (queued)                       │ 
+ │ IBM             64.4µs  ████████████████████████                99% queued                 ││                                                              │ 
+ │ TSLA            63.9µs  ████████████████████████                99% queued                 ││                                                              │ 
+ │ AMZN            63.4µs  ████████████████████████                99% queued                 ││                                                              │ 
+ │ MSFT            62.8µs  ████████████████████████                99% queued                 ││                                                              │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+  1 overview   2 messages   3 help   space pause   t theme   q quit  │   theme amber                                                                            
+                                                                                                                                                                
+  saved: ~/.cache/ublame-demo/1-clean.jsonl (findings: none)
 
-[1;44m 2. Clean run: market-data/unix, 100 messages [0m
-  µblame reads each message's timestamp from the packet in the kernel
-  and splits its latency: queued / waiting for a CPU / kernel delivery.
- µblame  pid 1320461  ·  1 Samples  ·  done  ·  0s                                                                                
-╭──────────── latency (last 100 msgs) ─────────────╮╭────────────────── where the time went (avg per message) ───────────────────╮
-│ messages       100                               ││ ██████████████████████████████████████████████                             │
-│ p50       483.7 µs                               ││                                                                            │
-│ p99       853.3 µs                               ││ ■ queued (consumer busy)  407.7 µs   90.1 %                                │
-│ max       858.6 µs                               ││ ■ waiting for a CPU        36.8 µs    8.1 %                                │
-│                                                  ││ ■ kernel delivery           7.9 µs    1.8 %                                │
-│ p99 per Sample                                   ││                                                                            │
-│ ▁                                                ││                                                                            │
-│                                                  ││                                                                            │
-│                                                  ││                                                                            │
-│                                                  ││                                                                            │
-╰──────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────╯
-╭──────────────────── culprits ────────────────────╮╭──────────────────────── syscalls (required output) ────────────────────────╮
-│ no CPU waits attributed (use --culprit)          ││ 139 syscalls, 2 errors (last Sample)                                       │
-│                                                  ││  <10µs ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ 122                                            │
-│                                                  ││ <100µs ▇▇                    15                                            │
-│                                                  ││   <1ms                        2                                            │
-│                                                  ││  <10ms                        0                                            │
-│                                                  ││  ≥10ms                        0                                            │
-│                                                  ││                                                                            │
-│                                                  ││                                                                            │
-╰──────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────╯
-╭─────────────────────────────────────────────────────── slowest messages ───────────────────────────────────────────────────────╮
-│                                                                                                                                │
-│   symbol                          latency                 queued               wait cpu            kernel   culprit            │
-│  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  │
-│   F                              858.6 µs               756.5 µs                96.2 µs            5.8 µs                      │
-│   GOOGL                          853.3 µs               742.2 µs               105.2 µs            5.9 µs                      │
-│   NVDA                           848.3 µs               728.5 µs               113.3 µs            6.6 µs                      │
-│   IBM                            842.8 µs               722.4 µs               114.7 µs            5.7 µs                      │
-│   TSLA                           835.1 µs               714.7 µs               114.7 µs            5.7 µs                      │
-│                                                                                                                                │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭──────────────────────────────────────────────────────────── events ────────────────────────────────────────────────────────────╮
-│ findings, fix ranking and cost appear here                                                                                     │
-│                                                                                                                                │
-│                                                                                                                                │
-│                                                                                                                                │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+[1;44m 2. Noisy neighbour: two busy loops on the consumer's CPU 7 [0m
+  Same workload. Latency goes up. Who took the CPU, and what is the fix?
+                                                                                                                                                                
+  ● µblame  1 Overview  2 Messages  3 Help    EXITED  0s   target pid 660392   ·   100 msgs · 1 samples · 180 syscalls                                          
+ ┌─  Message latency over time  ──────────────────────────────────────────────────────────────┐┌─  Now  ──────────────────────────────────────────────────────┐ 
+ │   3.84ms                                                                                   ││ LATENCY  100 messages                                        │ 
+ │          ⠂       ⠐⠐⠐⠐⠂⠂⠒⠐⠂⠂⠒⠐⠐⠂⠂⠒⠐⠒⠐⠂⠒⠐⠂⠒⠐⠒⠐⠂⠒⠐⠂⠒⠐⠒⠐⠂⠒⠂⠒⠐⠒⠐⠂⠒⠂⠒⠐⠂⠒⠂⠒⠐⠒⠐⠂⠒⠐⠒⠐⠂⠒⠂⠒⠐⠂⠒⠂⠒⠐⠒⠐⠂⠒ ││   p50       3.46ms                                           │ 
+ │                                                                                            ││   p99       3.49ms                                           │ 
+ │                                                                                            ││   p99.9     3.49ms                                           │ 
+ │                                                                                            ││   max       3.49ms                                           │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││ WHY  (share of the latency, avg per message)                 │ 
+ │   1.92ms                                                                                   ││   █                      2.7%  waiting in the queue          │ 
+ │                                                                                            ││ 93.2µs                                                       │ 
+ │                                                                                            ││   ███████████████████   97.3%  waiting for a CPU             │ 
+ │                                                                                            ││ 3.37ms                                                       │ 
+ │                                                                                            ││                          0.0%  kernel delivery               │ 
+ │                                                                                            ││ 0.8µs                                                        │ 
+ │        0                                                                                   ││   µblame ▲ sh takes its CPU 7                                │ 
+ │    cause ▀       ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ││                                                              │ 
+ │          +0                                  +81µs                                  +161µs ││ SYSCALLS 180 (errors 6) in the last Sample                   │ 
+ │          ▀ queued   ▀ wait cpu   ▀ kernel   dominant part of the latency at each moment    ││   <10µs  <100µs  <1ms  <10ms  ≥10ms                          │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  How latency is distributed  ─────────────────────────────────────────────────────────────┐┌─  Culprits  ─────────────────────────────────────────────────┐ 
+ │         LATENCY  MESSAGES                                                   %              ││ WHO HELD THE CPU  MSGS       RAN  SHARE                      │ 
+ │ 2.00ms – 5.00ms  ██████████████████████████████                          100%  ← p50 ← p99 ││ sh                 100  336.89ms  ████████████               │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││ coverage ████████████████████ 100% of wait cpu               │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  Slowest messages · what each one was waiting for  ───────────────────────────────────────┐┌─  Diagnosis & fixes  ────────────────────────────────────────┐ 
+ │ SYMBOL        LATENCY  ■queued ■wait cpu ■kernel             MOSTLY              CULPRIT   ││ ▲ cpu_contention  cpu 7  sh (660255)                         │ 
+ │ F              3.49ms  ████████████████████████               95% wait cpu       sh        ││   wait cpu 97% of latency · culprit explains 100%            │ 
+ │ GOOGL          3.49ms  ████████████████████████               95% wait cpu       sh        ││   $ taskset -a -cp 0-6,8-19 660255                           │ 
+ │ NVDA           3.49ms  ████████████████████████               95% wait cpu       sh        ││   p99 3.49ms → 163.5µs (estimate)                            │ 
+ │ IBM            3.49ms  ████████████████████████               95% wait cpu       sh        ││   sched cpu % 9.8 vol 2 invol 2 migr 2                       │ 
+ │ TSLA           3.49ms  ████████████████████████               95% wait cpu       sh        ││ FIX RANKING p99 now 3.49ms                                   │ 
+ │ AMZN           3.48ms  ████████████████████████               95% wait cpu       sh        ││   1. isolate CPU 7 from sh (pid 660255)                      │ 
+ │ MSFT           3.48ms  ████████████████████████               96% wait cpu       sh        ││      → p99 163.5µs  −95%                                     │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+  1 overview   2 messages   3 help   space pause   t theme   q quit  │   theme amber                                                                            
+                                                                                                                                                                
+  saved: ~/.cache/ublame-demo/2-neighbour.jsonl (findings: cpu_contention)
 
-[1;44m 3. Noisy neighbour: stress-ng on the consumer's core [0m
-  Same workload. Latency goes up ~20x. Why?
- µblame  pid 1320914  ·  1 Samples  ·  done  ·  0s                                                                                
-╭──────────── latency (last 100 msgs) ─────────────╮╭────────────────── where the time went (avg per message) ───────────────────╮
-│ messages      100                                ││ ██████████████████████████████████████████████                             │
-│ p50       3.81 ms                                ││                                                                            │
-│ p99       7.19 ms                                ││ ■ queued (consumer busy)  818.1 µs   16.4 %                                │
-│ max       7.19 ms                                ││ ■ waiting for a CPU        4.17 ms   83.5 %                                │
-│                                                  ││ ■ kernel delivery           7.1 µs    0.1 %                                │
-│ p99 per Sample                                   ││                                                                            │
-│ ▁                                                ││                                                                            │
-│                                                  ││                                                                            │
-│                                                  ││                                                                            │
-│                                                  ││                                                                            │
-╰──────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────╯
-╭───────────────── culprits (A3) ──────────────────╮╭──────────────────────── syscalls (required output) ────────────────────────╮
-│                                                  ││ 180 syscalls, 6 errors (last Sample)                                       │
-│   who held the CPU          msgs           ran   ││  <10µs ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ 153                                            │
-│  ──────────────────────────────────────────────  ││ <100µs ▇▇▇                   23                                            │
-│   stress-ng-cpu              100     309.18 ms   ││   <1ms                        3                                            │
-│                                                  ││  <10ms                        1                                            │
-│ culprits cover 100 % of wait_cpu                 ││  ≥10ms                        0                                            │
-│                                                  ││                                                                            │
-│                                                  ││                                                                            │
-╰──────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────╯
-╭─────────────────────────────────────────────────────── slowest messages ───────────────────────────────────────────────────────╮
-│                                                                                                                                │
-│   symbol                     latency             queued             wait cpu           kernel   culprit                        │
-│  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  │
-│   F                          7.19 ms            1.58 ms              5.61 ms           8.0 µs   stress-ng-cpu                  │
-│   GOOGL                      7.19 ms            1.56 ms              5.62 ms           6.7 µs   stress-ng-cpu                  │
-│   NVDA                       7.18 ms            1.55 ms              5.62 ms           5.7 µs   stress-ng-cpu                  │
-│   IBM                        7.17 ms            1.54 ms              5.63 ms           4.8 µs   stress-ng-cpu                  │
-│   TSLA                       7.16 ms            1.52 ms              5.64 ms           5.2 µs   stress-ng-cpu                  │
-│                                                                                                                                │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭──────────────────────────────────────────────────────────── events ────────────────────────────────────────────────────────────╮
-│ findings, fix ranking and cost appear here                                                                                     │
-│                                                                                                                                │
-│                                                                                                                                │
-│                                                                                                                                │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+[1;44m 3. CPU quota: the consumer's cgroup gets 1% of one CPU [0m
+  Waiting for a CPU again, but no other task holds it: its own quota throttles it.
+                                                                                                                                                                
+  ● µblame  1 Overview  2 Messages  3 Help    EXITED  0s   target pid 660412   ·   100 msgs · 1 samples · 471 syscalls                                          
+ ┌─  Message latency over time  ──────────────────────────────────────────────────────────────┐┌─  Now  ──────────────────────────────────────────────────────┐ 
+ │ 108.13ms                                                                                   ││ LATENCY  100 messages                                        │ 
+ │                                                                                          ⢰ ││   p50      98.22ms                                           │ 
+ │                                                                                          ⢸ ││   p99      98.30ms                                           │ 
+ │                                                                                          ⢸ ││   p99.9    98.30ms                                           │ 
+ │                                                                                          ⢸ ││   max      98.30ms                                           │ 
+ │                                                                                          ⢸ ││                                                              │ 
+ │                                                                                          ⢸ ││ WHY  (share of the latency, avg per message)                 │ 
+ │  54.06ms                                                                                 ⢸ ││                          0.2%  waiting in the queue          │ 
+ │                                                                                          ⢸ ││ 210.1µs                                                      │ 
+ │                                                                                          ⢸ ││   ████████████████████  99.8%  waiting for a CPU             │ 
+ │                                                                                          ⢸ ││ 97.03ms                                                      │ 
+ │                                                                                          ⢸ ││                          0.0%  kernel delivery               │ 
+ │                                                                                          ⢸ ││ 1.9µs                                                        │ 
+ │        0 ⠄                                                                               ⠸ ││   µblame ▲ throttled by its own CPU quota (cgroup)           │ 
+ │    cause ▀                                                                               ▀ ││                                                              │ 
+ │          +0                                +49.2ms                                 +98.4ms ││ SYSCALLS 471 (errors 33) in the last Sample                  │ 
+ │          ▀ queued   ▀ wait cpu   ▀ kernel   dominant part of the latency at each moment    ││   <10µs  <100µs  <1ms  <10ms  ≥10ms                          │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  How latency is distributed  ─────────────────────────────────────────────────────────────┐┌─  Culprits  ─────────────────────────────────────────────────┐ 
+ │            LATENCY  MESSAGES                                                %              ││ WHO HELD THE CPU  MSGS      RAN  SHARE                       │ 
+ │         0 – 50.0µs  █                                                      1%              ││ claude              99  98.84ms  ████████████                │ 
+ │ 20.00ms – 100.00ms  ██████████████████████████████                        99%  ← p50 ← p99 ││                                                              │ 
+ │                                                                                            ││ coverage ░░░░░░░░░░░░░░░░░░░░ 1% of wait cpu                 │ 
+ │                                                                                            ││ → mostly not contention: quota throttling?                   │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  Slowest messages · what each one was waiting for  ───────────────────────────────────────┐┌─  Diagnosis & fixes  ────────────────────────────────────────┐ 
+ │ SYMBOL        LATENCY  ■queued ■wait cpu ■kernel             MOSTLY              CULPRIT   ││ ▲ cpu_quota_throttling  cpu 14                               │ 
+ │ F             98.30ms  ████████████████████████              100% wait cpu       claude    ││   cgroup quota 1ms every 100ms = 1% of one CPU               │ 
+ │ GOOGL         98.30ms  ████████████████████████              100% wait cpu       claude    ││   …/run-p660412-i662757.scope                                │ 
+ │ NVDA          98.29ms  ████████████████████████              100% wait cpu       claude    ││   wait cpu 100% of latency · culprit explains 1%             │ 
+ │ IBM           98.29ms  ████████████████████████              100% wait cpu       claude    ││   $ echo 'max 100000' >                                      │ 
+ │ TSLA          98.29ms  ████████████████████████              100% wait cpu       claude    ││ /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/ │ 
+ │ AMZN          98.29ms  ████████████████████████              100% wait cpu       claude    ││ app.slice/run-p660412-i662757.scope/cpu.max                  │ 
+ │ MSFT          98.29ms  ████████████████████████              100% wait cpu       claude    ││   p99 98.30ms → lower (not estimated) (estimate)             │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+  1 overview   2 messages   3 help   space pause   t theme   q quit  │   theme amber                                                                            
+                                                                                                                                                                
+  saved: ~/.cache/ublame-demo/3-quota.jsonl (findings: cpu_quota_throttling)
 
-[1;44m 4. CPU quota: the consumer's cgroup gets 1 % of a CPU [0m
-  Latency goes up again, again as 'waiting for a CPU'...
-  ...but the tasks that ran meanwhile explain only a fraction of the wait:
-  the CPU was free; the consumer was throttled by its own quota.
- µblame  pid 1321329  ·  1 Samples  ·  done  ·  0s                                                                                
-╭──────────── latency (last 100 msgs) ─────────────╮╭────────────────── where the time went (avg per message) ───────────────────╮
-│ messages        100                              ││ ██████████████████████████████████████████████                             │
-│ p50       199.08 ms                              ││                                                                            │
-│ p99       298.68 ms                              ││ ■ queued (consumer busy)    1.25 ms    0.7 %                               │
-│ max       298.69 ms                              ││ ■ waiting for a CPU       172.09 ms   99.3 %                               │
-│                                                  ││ ■ kernel delivery            9.7 µs    0.0 %                               │
-│ p99 per Sample                                   ││                                                                            │
-│ ▁                                                ││                                                                            │
-│                                                  ││                                                                            │
-│                                                  ││                                                                            │
-│                                                  ││                                                                            │
-╰──────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────╯
-╭───────────────── culprits (A3) ──────────────────╮╭──────────────────────── syscalls (required output) ────────────────────────╮
-│                                                  ││ 472 syscalls, 29 errors (last Sample)                                      │
-│   who held the CPU             msgs        ran   ││  <10µs ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ 322                                            │
-│  ──────────────────────────────────────────────  ││ <100µs ▇▇▇▇▇▇▇▇▇            137                                            │
-│   avahi-daemon                   99     1.30 s   ││   <1ms                        7                                            │
-│                                                  ││  <10ms                        4                                            │
-│ culprits cover 9 % of wait_cpu  → mostly not     ││  ≥10ms                        2                                            │
-│ contention (quota throttling?)                   ││                                                                            │
-│                                                  ││                                                                            │
-╰──────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────╯
-╭─────────────────────────────────────────────────────── slowest messages ───────────────────────────────────────────────────────╮
-│                                                                                                                                │
-│   symbol                        latency             queued              wait cpu           kernel   culprit                    │
-│  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  │
-│   F                           298.69 ms            2.49 ms             296.19 ms           7.6 µs   avahi-daemon               │
-│   GOOGL                       298.68 ms            2.47 ms             296.20 ms           6.7 µs   avahi-daemon               │
-│   NVDA                        298.66 ms            2.44 ms             296.21 ms           7.2 µs   avahi-daemon               │
-│   IBM                         298.65 ms            2.41 ms             296.22 ms           8.5 µs   avahi-daemon               │
-│   TSLA                        298.64 ms            2.40 ms             296.23 ms           7.6 µs   avahi-daemon               │
-│                                                                                                                                │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭──────────────────────────────────────────────────────────── events ────────────────────────────────────────────────────────────╮
-│ findings, fix ranking and cost appear here                                                                                     │
-│                                                                                                                                │
-│                                                                                                                                │
-│                                                                                                                                │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+[1;44m 4. io-intensive/unix: the consumer fsyncs every message [0m
+  Nothing steals the CPU: messages queue behind a slow syscall on the message path.
+                                                                                                                                                                
+  ● µblame  1 Overview  2 Messages  3 Help    EXITED  0s   target pid 660443   ·   4,526 msgs · 5 samples · 13,643 syscalls                                     
+ ┌─  Message latency over time  ──────────────────────────────────────────────────────────────┐┌─  Now  ──────────────────────────────────────────────────────┐ 
+ │ 388.78ms                                                                                   ││ LATENCY  4,526 messages                                      │ 
+ │                                             ⢠⢶   ⣶                                         ││   p50     188.40ms                                           │ 
+ │              ⢀⣿   ⣿   ⣿                 ⣸⡇  ⡼⢸  ⢸⢹  ⢀⣿  ⢀⡀                                 ││   p99     328.47ms                                           │ 
+ │              ⣸⢸  ⢸⢹  ⢸⢹  ⢸⡇  ⡖⡆ ⢠⢶  ⡴⡆ ⢀⡇⡇ ⢀⡇⢸  ⡏⢸  ⣸⢸  ⣸⡇  ⡞⡇ ⢠⢶  ⣠⡄ ⢀⣤  ⣰⡆ ⢀⣶  ⣰⡆  ⣤  ⢰⡆ ││   p99.9   349.15ms                                           │ 
+ │              ⡇⢸  ⡏⢸  ⡏⢸  ⡞⡇ ⢠⠇⡇ ⡼⢸ ⢀⡇⡇ ⣸ ⡇ ⣸ ⢸ ⢰⠃⢸ ⢀⡇⢸ ⢀⡇⡇ ⢠⠇⡇ ⣸⢸ ⢀⡇⡇ ⣸⢸ ⢀⡇⡇ ⢸⢸  ⡇⡇ ⢸⢹  ⡏⡇ ││   max     353.43ms                                           │ 
+ │             ⢸⠁⢸ ⢸⠁⢸ ⢸⠁⢸ ⢰⠃⡇ ⡼ ⡇⢀⡇⢸ ⣸ ⡇ ⡇ ⡇⢀⡇ ⢸ ⡞ ⢸ ⢸ ⢸ ⢸ ⡇ ⡼ ⡇⢀⡇⢸ ⢸ ⡇ ⡇⢸ ⣸ ⡇ ⡏⢸ ⢸⠁⡇ ⡏⢸ ⢰⠃⡇ ││                                                              │ 
+ │             ⡏ ⢸ ⡞ ⢸ ⡞ ⢸ ⡞ ⡇⢀⡇ ⡇⣸ ⢸ ⡇ ⡇⢸⠁ ⡇⢸  ⢸⢠⠇ ⢸ ⡏ ⢸ ⡏ ⡇⢀⡇ ⡇⣸ ⢸ ⡏ ⡇⢸⠁⢸ ⡇ ⡇⢸⠁⢸ ⡏ ⡇⢰⠃⢸ ⡞ ⡇ ││ WHY  (share of the latency, avg per message)                 │ 
+ │ 194.39ms   ⢸⠁ ⢸⢰⠃ ⢸⢰⠃ ⢸⢠⠇ ⡇⣸  ⣇⡇ ⢸⢸⠁ ⡇⡏  ⡇⡏  ⢸⡼  ⢸⢸⠁ ⢸⢸⠁ ⡇⣸  ⡇⡇ ⢸⢸⠁ ⡇⡏ ⢸⢸⠁ ⡇⡞ ⢸⢰⠃ ⡇⡞ ⢸⢰⠃ ⡇ ││   ████████████████████  99.9%  waiting in the queue          │ 
+ │            ⡞  ⢸⡞  ⢸⡞  ⢸⡼  ⣇⡇  ⣿  ⢸⡏  ⣿⠁  ⣿⠁  ⠸⠇  ⢸⡞  ⢸⡞  ⣇⡇  ⣿⠁ ⢸⡏  ⣿⠁ ⢸⡏  ⣷⠃ ⢸⡞  ⣷⠃ ⢸⡼  ⣇ ││ 189.48ms                                                     │ 
+ │           ⢰⠃  ⠸⠇  ⠸⠇  ⠸⠇  ⣿   ⠉  ⠈⠁  ⠛   ⠉       ⠘⠃  ⠘⠃  ⣿   ⠉  ⠘⠃  ⠛  ⠘⠃  ⠛  ⠘⠃  ⠿  ⠸⠇  ⣿ ││                          0.1%  waiting for a CPU             │ 
+ │           ⡞               ⠉                              ⠉                                 ││ 128.1µs                                                      │ 
+ │          ⢠⠇                                                                                ││                          0.0%  kernel delivery               │ 
+ │          ⠼                                                                                 ││ 3.7µs                                                        │ 
+ │        0                                                                                   ││   µblame ▲ slow consumer: fsync on the message path          │ 
+ │    cause ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ││                                                              │ 
+ │          +0                                  +2.5s                                   +5.0s ││ SYSCALLS 2,874 (errors 0) in the last Sample                 │ 
+ │          ▀ queued   ▀ wait cpu   ▀ kernel   dominant part of the latency at each moment    ││   <10µs  <100µs  <1ms  <10ms  ≥10ms                          │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  How latency is distributed  ─────────────────────────────────────────────────────────────┐┌─  Culprits  ─────────────────────────────────────────────────┐ 
+ │             LATENCY  MESSAGES                                                     %        ││ WHO HELD THE CPU  MSGS      RAN  SHARE                       │ 
+ │          0 – 20.0µs  █                                                          <1%        ││ systemd-resolve     64  10.86ms  █████                       │ 
+ │    500.0µs – 2.00ms  █                                                          <1%        ││ kworker/19:2        32  234.3µs  █                           │ 
+ │    2.00ms – 10.00ms  █                                                          <1%        ││ pty-read-30         32  991.8µs  █                           │ 
+ │   10.00ms – 50.00ms  █                                                          <1%        ││ irq/182-iwlwifi     32  393.3µs  █                           │ 
+ │  50.00ms – 200.00ms  ██████████████████████████████                             54%  ← p50 ││                                                              │ 
+ │ 200.00ms – 500.00ms  █████████████████████████                                  45%  ← p99 ││ coverage ██░░░░░░░░░░░░░░░░░░ 9% of wait cpu                 │ 
+ │                                                                                            ││ → waiting for a CPU is only 0.1% of the latency: nothing to  │ 
+ │                                                                                            ││ fix here                                                     │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  Slowest messages · what each one was waiting for  ───────────────────────────────────────┐┌─  Diagnosis & fixes  ────────────────────────────────────────┐ 
+ │ SYMBOL          LATENCY  ■queued ■wait cpu ■kernel             MOSTLY            CULPRIT   ││ ▲ slow_consumer                                              │ 
+ │ ADMA           353.43ms  ████████████████████████              100% queued                 ││   syscall fsync  1 per message · 4,525 slow calls            │ 
+ │ ADAM           352.22ms  ████████████████████████              100% queued                 ││   queued 100% of latency                                     │ 
+ │ AMBR           350.87ms  ████████████████████████              100% queued                 ││   advice consumer spends ~806 us per message in fsync; batch │ 
+ │ AFCG           350.19ms  ████████████████████████              100% queued                 ││ or move it off the message path                              │ 
+ │ ACIW           349.67ms  ████████████████████████              100% queued                 ││   p99 328.47ms → lower (not estimated) (estimate)            │ 
+ │ ARM            349.15ms  ████████████████████████              100% queued                 ││   sched cpu % 3 vol 9116 invol 6 migr 105 vol/msg 2.01       │ 
+ │ AKTX           348.39ms  ████████████████████████              100% queued                 ││ FIX RANKING p99 now 328.47ms                                 │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+  1 overview   2 messages   3 help   space pause   t theme   q quit  │   theme amber                                                                            
+                                                                                                                                                                
+  saved: ~/.cache/ublame-demo/4-fsync.jsonl (findings: slow_consumer)
 
-[1;44m 5. What µblame costs [0m
-  Every Sample says how long the observer's own BPF programs ran.
-  BPF run time 1441 µs for 100 messages: 14.41 µs per message (7.33 % of the p50 latency)
+[1;44m 5. The loop: an agent applies the fix, µblame checks it [0m
+  The agent only gets the finding line and may only run allowlisted fixes.
+  µblame reruns the same workload and judges: did p99 drop as estimated?
+[2m   setup[0m  noisy neighbour: 2 busy loops (sh) on CPU 7; consumer pinned to CPU 7
+[36m  µblame[0m  run 1: observing the consumer…
+                                                                                                                                                                
+  ● µblame  1 Overview  2 Messages  3 Help    EXITED  0s   target pid 660626   ·   100 msgs · 1 samples · 180 syscalls                                          
+ ┌─  Message latency over time  ──────────────────────────────────────────────────────────────┐┌─  Now  ──────────────────────────────────────────────────────┐ 
+ │   3.23ms                                                                                   ││ LATENCY  100 messages                                        │ 
+ │          ⠂       ⠐ ⠂⠐⠐⠐⠐⠐⠐⠐⠐⠐⠐⠐⠐⠂⠒⠐⠂⠒⠐⠂⠒⠐⠒⠐⠒⠐⠂⠒⠂⠒⠐⠒⠐⠂⠒⠂⠒⠂⠒⠐⠒⠐⠒⠐⠒⠐⠂⠒⠂⠒⠂⠒⠒⠐⠒⠂⠒⠂⠒⠂⠒⠐⠒⠐⠂⠒⠒⠐⠂⠒⠒ ││   p50       2.94ms                                           │ 
+ │                                                                                            ││   p99       2.94ms                                           │ 
+ │                                                                                            ││   p99.9     2.94ms                                           │ 
+ │                                                                                            ││   max       2.94ms                                           │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││ WHY  (share of the latency, avg per message)                 │ 
+ │   1.62ms                                                                                   ││   █                      3.7%  waiting in the queue          │ 
+ │                                                                                            ││ 107.8µs                                                      │ 
+ │                                                                                            ││   ███████████████████   96.3%  waiting for a CPU             │ 
+ │                                                                                            ││ 2.83ms                                                       │ 
+ │                                                                                            ││                          0.0%  kernel delivery               │ 
+ │                                                                                            ││ 1.0µs                                                        │ 
+ │        0                                                                                   ││   µblame ▲ sh takes its CPU 7                                │ 
+ │    cause ▀       ▀ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ││                                                              │ 
+ │          +0                                  +89µs                                  +178µs ││ SYSCALLS 180 (errors 6) in the last Sample                   │ 
+ │          ▀ queued   ▀ wait cpu   ▀ kernel   dominant part of the latency at each moment    ││   <10µs  <100µs  <1ms  <10ms  ≥10ms                          │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  How latency is distributed  ─────────────────────────────────────────────────────────────┐┌─  Culprits  ─────────────────────────────────────────────────┐ 
+ │         LATENCY  MESSAGES                                                   %              ││ WHO HELD THE CPU  MSGS       RAN  SHARE                      │ 
+ │ 2.00ms – 5.00ms  ██████████████████████████████                          100%  ← p50 ← p99 ││ sh                 100  282.86ms  ████████████               │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││ coverage ████████████████████ 100% of wait cpu               │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  Slowest messages · what each one was waiting for  ───────────────────────────────────────┐┌─  Diagnosis & fixes  ────────────────────────────────────────┐ 
+ │ SYMBOL        LATENCY  ■queued ■wait cpu ■kernel             MOSTLY              CULPRIT   ││ ▲ cpu_contention  cpu 7  sh (660610)                         │ 
+ │ TSLA           2.94ms  ████████████████████████               94% wait cpu       sh        ││   wait cpu 96% of latency · culprit explains 100%            │ 
+ │ F              2.94ms  ████████████████████████               94% wait cpu       sh        ││   $ taskset -a -cp 0-6,8-19 660610                           │ 
+ │ IBM            2.94ms  ████████████████████████               94% wait cpu       sh        ││   p99 2.94ms → 181.9µs (estimate)                            │ 
+ │ AMZN           2.94ms  ████████████████████████               94% wait cpu       sh        ││   sched cpu % 14 vol 2 invol 3 migr 3                        │ 
+ │ GOOGL          2.94ms  ████████████████████████               94% wait cpu       sh        ││ FIX RANKING p99 now 2.94ms                                   │ 
+ │ NVDA           2.94ms  ████████████████████████               94% wait cpu       sh        ││   1. isolate CPU 7 from sh (pid 660610)                      │ 
+ │ META           2.94ms  ████████████████████████               94% wait cpu       sh        ││      → p99 181.9µs  −94%                                     │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+  1 overview   2 messages   3 help   space pause   t theme   q quit  │   theme amber                                                                            
+                                                                                                                                                                
+[36m  µblame[0m  p99 2.94 ms  ▲ cpu_contention: sh (pids 660610) on CPU 7
+[36m  µblame[0m  evidence: wait cpu 96% of latency, culprit explains 100%
+[36m  µblame[0m  fix: $ taskset -a -cp 0-6,8-19 660610   estimate: p99 → 182 µs
+[35m   agent[0m  applying: $ taskset -a -cp 0-6,8-19 660610
+[33m   agent[0m  fallback, not in the estimate: $ taskset -a -cp 0-6,8-19 660609
+                                                                                                                                                                
+  ● µblame  1 Overview  2 Messages  3 Help    EXITED  0s   target pid 660626   ·   100 msgs · 1 samples · 180 syscalls                                          
+ ┌─  Message latency over time  ──────────────────────────────────────────────────────────────┐┌─  Now  ──────────────────────────────────────────────────────┐ 
+ │   3.23ms                                                                                   ││ LATENCY  100 messages                                        │ 
+ │          ⠂       ⠐ ⠂⠐⠐⠐⠐⠐⠐⠐⠐⠐⠐⠐⠐⠂⠒⠐⠂⠒⠐⠂⠒⠐⠒⠐⠒⠐⠂⠒⠂⠒⠐⠒⠐⠂⠒⠂⠒⠂⠒⠐⠒⠐⠒⠐⠒⠐⠂⠒⠂⠒⠂⠒⠒⠐⠒⠂⠒⠂⠒⠂⠒⠐⠒⠐⠂⠒⠒⠐⠂⠒⠒ ││   p50       2.94ms                                           │ 
+ │                                                                                            ││   p99       2.94ms                                           │ 
+ │                                                                                            ││   p99.9     2.94ms                                           │ 
+ │                                                                                            ││   max       2.94ms                                           │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││ WHY  (share of the latency, avg per message)                 │ 
+ │   1.62ms                                                                                   ││   █                      3.7%  waiting in the queue          │ 
+ │                                                                                            ││ 107.8µs                                                      │ 
+ │                                                                                            ││   ███████████████████   96.3%  waiting for a CPU             │ 
+ │                                                                                            ││ 2.83ms                                                       │ 
+ │                                                                                            ││                          0.0%  kernel delivery               │ 
+ │                                                                                            ││ 1.0µs                                                        │ 
+ │        0                                                                                   ││   µblame ▲ sh takes its CPU 7                                │ 
+ │    cause ▀       ▀ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ││                                                              │ 
+ │          +0                                  +89µs                                  +178µs ││ SYSCALLS 180 (errors 6) in the last Sample                   │ 
+ │          ▀ queued   ▀ wait cpu   ▀ kernel   dominant part of the latency at each moment    ││   <10µs  <100µs  <1ms  <10ms  ≥10ms                          │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  How latency is distributed  ─────────────────────────────────────────────────────────────┐┌─  Culprits  ─────────────────────────────────────────────────┐ 
+ │         LATENCY  MESSAGES                                                   %              ││ WHO HELD THE CPU  MSGS       RAN  SHARE                      │ 
+ │ 2.00ms – 5.00ms  ██████████████████████████████                          100%  ← p50 ← p99 ││ sh                 100  282.86ms  ████████████               │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││ coverage ████████████████████ 100% of wait cpu               │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  Slowest messages · what each one was waiting for  ────────────────────────┐┌─  Agent loop · the agent acts, µblame judges  ──────────────────────────────┐ 
+ │ SYMBOL     LATENCY  ■queued ■wait cpu ■kernel      MOSTLY           CULPRIT ││ AGENT scripted proposes, for ▲ cpu_contention                               │ 
+ │ TSLA        2.94ms  ████████████████████████        94% wait cpu    sh      ││   $ taskset -a -cp 0-6,8-19 660610                                          │ 
+ │ F           2.94ms  ████████████████████████        94% wait cpu    sh      ││   allowlist ✓ on the allowlist, applied                                     │ 
+ │ IBM         2.94ms  ████████████████████████        94% wait cpu    sh      ││                                                                             │ 
+ │ AMZN        2.94ms  ████████████████████████        94% wait cpu    sh      ││   rerun after the fix: µblame judges next                                   │ 
+ │ GOOGL       2.94ms  ████████████████████████        94% wait cpu    sh      ││                                                                             │ 
+ │ NVDA        2.94ms  ████████████████████████        94% wait cpu    sh      ││                                                                             │ 
+ │ META        2.94ms  ████████████████████████        94% wait cpu    sh      ││                                                                             │ 
+ └─────────────────────────────────────────────────────────────────────────────┘└─────────────────────────────────────────────────────────────────────────────┘ 
+  1 overview   2 messages   3 help   space pause   t theme   q quit  │   theme amber                                                                            
+                                                                                                                                                                
+[36m  µblame[0m  rerun after the fix…
+                                                                                                                                                                
+  ● µblame  1 Overview  2 Messages  3 Help    EXITED  0s   target pid 660657   ·   100 msgs · 1 samples · 180 syscalls                                          
+ ┌─  Message latency over time  ──────────────────────────────────────────────────────────────┐┌─  Now  ──────────────────────────────────────────────────────┐ 
+ │   99.2µs                                                                                   ││ LATENCY  100 messages                                        │ 
+ │                                                                                     ⣀⢀⡄⠴⠐⠒ ││   p50       59.0µs                                           │ 
+ │                                                                            ⢀⡀⣠⠠⠄⠖⠂⠋⠈⠁      ││   p99       89.8µs                                           │ 
+ │                                                                   ⢀⢀⡀⡤⠠⠄⠖⠂⠋⠈               ││   p99.9     90.2µs                                           │ 
+ │                                                            ⢀⡀⣠⠠⠴⠐⠃⠉                        ││   max       90.2µs                                           │ 
+ │                                                    ⡀⣠⠠⠄⠴⠐⠃⠉⠈                               ││                                                              │ 
+ │                                           ⡀⣀⡄⠄⠤⠰⠂⠋⠈⠁                                       ││ WHY  (share of the latency, avg per message)                 │ 
+ │   49.6µs                         ⣀⢀⢠⠄⠴⠐⠂⠋⠈⠁                                                ││   ████████████████████  97.5%  waiting in the queue          │ 
+ │                           ⢀⢀⢠⠄⠴⠐⠃⠁                                                         ││ 56.7µs                                                       │ 
+ │                      ⣀⢠⠰⠐⠃⠉                                                                ││                          0.0%  waiting for a CPU             │ 
+ │                ⢠⠰⠐⠐⠃⠁⠁                                                                     ││ 0.0µs                                                        │ 
+ │                ⢸                                                                           ││                          2.4%  kernel delivery               │ 
+ │          ⠁     ⠈                                                                           ││ 1.4µs                                                        │ 
+ │        0                                                                                   ││   µblame no findings: nothing to fix                         │ 
+ │    cause ▀     ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ││                                                              │ 
+ │          +0                                 +134µs                                  +268µs ││ SYSCALLS 180 (errors 6) in the last Sample                   │ 
+ │          ▀ queued   ▀ wait cpu   ▀ kernel   dominant part of the latency at each moment    ││   <10µs  <100µs  <1ms  <10ms  ≥10ms                          │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  How latency is distributed  ─────────────────────────────────────────────────────────────┐┌─  Culprits  ─────────────────────────────────────────────────┐ 
+ │          LATENCY  MESSAGES                                                  %              ││ nobody took the consumer's core                              │ 
+ │  10.0µs – 20.0µs  █                                                        1%              ││ (no CPU waits to attribute)                                  │ 
+ │  20.0µs – 50.0µs  ████████████████                                        35%              ││                                                              │ 
+ │ 50.0µs – 100.0µs  ██████████████████████████████                          64%  ← p50 ← p99 ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  Slowest messages · what each one was waiting for  ───────────────────────────────────────┐┌─  Diagnosis & fixes  ────────────────────────────────────────┐ 
+ │ SYMBOL         LATENCY  ■queued ■wait cpu ■kernel              MOSTLY            CULPRIT   ││ ✓ no findings (--diagnose, end of run)                       │ 
+ │ F               90.2µs  ████████████████████████                99% queued                 ││ FIX RANKING p99 now 89.8µs                                   │ 
+ │ GOOGL           89.8µs  ████████████████████████                99% queued                 ││   nothing to fix: nobody held the consumer's CPU;            │ 
+ │ NVDA            89.3µs  ████████████████████████                99% queued                 ││   the latency is its own pace (queued)                       │ 
+ │ IBM             88.5µs  ████████████████████████                99% queued                 ││                                                              │ 
+ │ TSLA            87.9µs  ████████████████████████                99% queued                 ││                                                              │ 
+ │ AMZN            87.3µs  ████████████████████████                99% queued                 ││                                                              │ 
+ │ MSFT            86.6µs  ████████████████████████                99% queued                 ││                                                              │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+  1 overview   2 messages   3 help   space pause   t theme   q quit  │   theme amber                                                                            
+                                                                                                                                                                
+[1;32m verdict[0m  FIXED: p99 2.94 ms → 90 µs (−97%), µblame estimated 182 µs
+[1;32m verdict[0m  no findings left
+{"event": "fix_verdict", "finding": "cpu_contention", "fix": "taskset -a -cp 0-6,8-19 660610", "p99_before_us": 2939.166, "p99_estimated_us": 181.93, "p99_after_us": 89.779, "gain_pct": 96.9, "verdict": "FIXED", "findings_left": [], "also_moved": [660609]}
+                                                                                                                                                                
+  ● µblame  1 Overview  2 Messages  3 Help    EXITED  0s   target pid 660657   ·   100 msgs · 1 samples · 180 syscalls                                          
+ ┌─  Message latency over time  ──────────────────────────────────────────────────────────────┐┌─  Now  ──────────────────────────────────────────────────────┐ 
+ │   99.2µs                                                                                   ││ LATENCY  100 messages                                        │ 
+ │                                                                                     ⣀⢀⡄⠴⠐⠒ ││   p50       59.0µs                                           │ 
+ │                                                                            ⢀⡀⣠⠠⠄⠖⠂⠋⠈⠁      ││   p99       89.8µs                                           │ 
+ │                                                                   ⢀⢀⡀⡤⠠⠄⠖⠂⠋⠈               ││   p99.9     90.2µs                                           │ 
+ │                                                            ⢀⡀⣠⠠⠴⠐⠃⠉                        ││   max       90.2µs                                           │ 
+ │                                                    ⡀⣠⠠⠄⠴⠐⠃⠉⠈                               ││                                                              │ 
+ │                                           ⡀⣀⡄⠄⠤⠰⠂⠋⠈⠁                                       ││ WHY  (share of the latency, avg per message)                 │ 
+ │   49.6µs                         ⣀⢀⢠⠄⠴⠐⠂⠋⠈⠁                                                ││   ████████████████████  97.5%  waiting in the queue          │ 
+ │                           ⢀⢀⢠⠄⠴⠐⠃⠁                                                         ││ 56.7µs                                                       │ 
+ │                      ⣀⢠⠰⠐⠃⠉                                                                ││                          0.0%  waiting for a CPU             │ 
+ │                ⢠⠰⠐⠐⠃⠁⠁                                                                     ││ 0.0µs                                                        │ 
+ │                ⢸                                                                           ││                          2.4%  kernel delivery               │ 
+ │          ⠁     ⠈                                                                           ││ 1.4µs                                                        │ 
+ │        0                                                                                   ││   µblame no findings: nothing to fix                         │ 
+ │    cause ▀     ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ││                                                              │ 
+ │          +0                                 +134µs                                  +268µs ││ SYSCALLS 180 (errors 6) in the last Sample                   │ 
+ │          ▀ queued   ▀ wait cpu   ▀ kernel   dominant part of the latency at each moment    ││   <10µs  <100µs  <1ms  <10ms  ≥10ms                          │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  How latency is distributed  ─────────────────────────────────────────────────────────────┐┌─  Culprits  ─────────────────────────────────────────────────┐ 
+ │          LATENCY  MESSAGES                                                  %              ││ nobody took the consumer's core                              │ 
+ │  10.0µs – 20.0µs  █                                                        1%              ││ (no CPU waits to attribute)                                  │ 
+ │  20.0µs – 50.0µs  ████████████████                                        35%              ││                                                              │ 
+ │ 50.0µs – 100.0µs  ██████████████████████████████                          64%  ← p50 ← p99 ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ │                                                                                            ││                                                              │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────┘ 
+ ┌─  Slowest messages · what each one was waiting for  ────────────────────────┐┌─  Agent loop · the agent acts, µblame judges  ──────────────────────────────┐ 
+ │ SYMBOL      LATENCY  ■queued ■wait cpu ■kernel       MOSTLY         CULPRIT ││ AGENT scripted proposes, for ▲ cpu_contention                               │ 
+ │ F            90.2µs  ████████████████████████         99% queued            ││   $ taskset -a -cp 0-6,8-19 660610                                          │ 
+ │ GOOGL        89.8µs  ████████████████████████         99% queued            ││   allowlist ✓ on the allowlist, applied  (+ 660609, not estimated)          │ 
+ │ NVDA         89.3µs  ████████████████████████         99% queued            ││    FIXED   p99 −97%   no findings left                                      │ 
+ │ IBM          88.5µs  ████████████████████████         99% queued            ││   p99 before    2.94ms  ████████████████████████████                        │ 
+ │ TSLA         87.9µs  ████████████████████████         99% queued            ││   predicted    181.9µs  ██                                                  │ 
+ │ AMZN         87.3µs  ████████████████████████         99% queued            ││   measured      89.8µs  █                                                   │ 
+ │ MSFT         86.6µs  ████████████████████████         99% queued            ││                                                                             │ 
+ └─────────────────────────────────────────────────────────────────────────────┘└─────────────────────────────────────────────────────────────────────────────┘ 
+  1 overview   2 messages   3 help   space pause   t theme   q quit  │   theme amber                                                                            
+                                                                                                                                                                
+  saved: ~/.cache/ublame-demo/5-loop.jsonl
 
-[1;44m 6. Findings and fix ranking [0m
-  Structured, for people, CI and agents: what to fix first and what it buys.
-  fix ranking (estimate), p99 now 6.80 ms:
-   1. isolate CPU 15 from stress-ng-cpu (pid 1321756)         p99 -> 3.79 ms  (-44 %)
-   2. isolate CPU 15 from stress-ng-cpu (pid 1321757)         p99 -> 6.80 ms  (-0 %)
-
-[1;44m 7. CI regression gate on counts (E) [0m
-  Baseline: net-sock-iovec (one readv per 64 messages).
-  'New version': net-sock (one recv per message). Same app, same data.
-  Counts per message are stable on noisy CI machines; timings are not.
-  run 1/1: 10000 msgs, 40108 syscalls, 4.0108 syscalls/msg, 0.5 s
-REGRESSION net-consumer: io-net vs baseline net-iovec (tolerance +10%)
-  syscalls/msg       2.03 ->     4.01  (x1.98)  limit 2.23  FAIL
-  messages          10000 ->    10000  (informational)
-  wall time          0.3s ->     0.5s  (informational, noisy: never gates)
-REGRESSION net-consumer syscalls/msg 2.03 -> 4.01 (x1.98) verdict: FAIL
-  -> the gate fails, and says why (exit 1)
+  replay offline: tools/tui.py ~/.cache/ublame-demo/<step>.jsonl --replay
 
 [1;42m µblame: why each message was slow, what to fix first, at a cost it measures itself. [0m
