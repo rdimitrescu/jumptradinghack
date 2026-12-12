@@ -29,6 +29,12 @@ Size: **S** < 1 h, **M** 1-2 h, **L** > 2 h.
 | C | #11 | Own cost: `bpf_enable_stats` run time per program in every Sample, plus a with/without benchmark (5 runs, mean and deviation) | S | none |
 | D | #12 | Structured diagnostic JSON (`finding`, `culprit`, `evidence`, `fix`, `expected_p99_us`, `confidence`) | S | A3 |
 
+## The product: CLI
+
+| ID | Issue | Feature | Size | Depends on |
+| -- | ----- | ------- | ---- | ---------- |
+| P | #47 | µblame CLI: one grep-like command, every feature behind a `--flag` (`--latency`, `--breakdown`, `--culprit`, `--cost`, ...), filters like `--slower-than`; no flags = the required output, byte-identical. The TUI (#37) wraps it | L | each feature plugs in as a flag |
+
 ## Act 3: The loop
 
 | ID | Issue | Feature | Size | Depends on |

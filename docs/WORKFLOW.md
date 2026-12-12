@@ -17,8 +17,10 @@ every feature issue as a checklist, so each issue shows where it is.
    [Claiming an issue](#claiming-an-issue).
 3. **In progress.** Start from the latest `origin/main`. Touch only the files
    the issue lists.
-4. **Verified.** Build with `bazel build //...` and run the acceptance check on a
-   real workload, on the machine where the agent runs. The observer runs as
+4. **Verified.** Build with `bazel build //...`, run `bazel test //...` and
+   `docs/scripts/smoke-test.sh` (the same checks CI runs on every push to
+   `main`), and run the acceptance check on a real workload, on the machine
+   where the agent runs. The observer runs as
    root through `sudo -n` (see [Running the observer](#running-the-observer)).
 5. **Documented.** Write `docs/features/<slug>.md`: what the feature does, how it
    was measured, an example of output, and what it shows. The final
