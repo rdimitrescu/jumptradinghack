@@ -20,11 +20,17 @@ the last frame is the before/after panel, drawn from the fix_verdict line. Each
 frame stays until q (without a terminal: printed once). The neighbour is
 stress-ng when it is installed, else pinned busy loops (`sh`).
 
-The agent here is deliberately a small script: any agent (an LLM included) gets
-the same input, the finding line, and is judged by the same rerun.
+The default agent is deliberately a small script: it takes the fix of the finding with
+the highest impact.gain_us (DI5 #53; without impact keys, the first finding with a fix).
+--agent CMD (DI12 #60) plugs in any agent, an LLM included: CMD (a shell command) gets
+every finding line and the fix_ranking line as JSON lines on stdin, and prints exactly
+one line, the command to apply (empty = no fix), within 60 s. The proposal goes through
+the same allowlist; the agent never runs a fix itself. fix_verdict names the agent and
+its proposal; a refused or missing proposal is verdict NOT APPLIED.
+See docs/features/agent-loop.md, "Plugging in your own agent".
 
 Usage:
-    tools/agent_loop.py [--cpu N] [--workload market-data|io-intensive] [--ipc unix|net] [--tui]
+    tools/agent_loop.py [--cpu N] [--workload market-data|io-intensive] [--ipc unix|net] [--tui] [--agent CMD]
 Needs: bazel-built observer and workloads, the sudoers rule (stress-ng optional).
 """
 
@@ -48,6 +54,7 @@ DIRS = {"unix": "unix-sock", "net": "net-sock"}
 
 SAFE_TASKSET = re.compile(r"^taskset -a -cp ([0-9,\-]+) ([0-9]+)$")
 SAFE_CPU_MAX = re.compile(r"^echo '(max|[0-9]+) [0-9]+' > (/sys/fs/cgroup/user\.slice/[A-Za-z0-9@._/\-]+/cpu\.max)$")
+AGENT_TIMEOUT_S = 60
 
 
 def say(who, msg, colour="0"):
@@ -156,7 +163,7 @@ def apply_fix(cmd):
                            stdout=subprocess.DEVNULL)
         return True
     m = SAFE_CPU_MAX.match(cmd)
-    if m:
+    if m and "/../" not in m.group(2):  # stay under user.slice
         value, path = m.group(1), m.group(2)
         if not os.path.exists(path):
             say("agent", "the cgroup is gone (transient scope ended with the run): nothing to change", "33")
@@ -213,10 +220,56 @@ def refuse_advice(finding):
     return True
 
 
-def proposal(finding, allowed, decision):
+def proposal(finding, allowed, decision, agent="scripted", fix=None):
     """The agent's proposal and the allowlist decision, as a JSON line for the TUI."""
-    return json.dumps({"event": "agent_proposal", "agent": "scripted", "finding": finding.get("finding"),
-                       "fix": finding.get("fix"), "allowed": allowed, "decision": decision})
+    return json.dumps({"event": "agent_proposal", "agent": agent, "finding": finding.get("finding"),
+                       "fix": finding.get("fix") if fix is None else fix, "allowed": allowed, "decision": decision})
+
+
+def gain_us(f):
+    return (f.get("impact") or {}).get("gain_us")
+
+
+def top_finding(findings):
+    """The scripted agent's pick: the finding with a fix and the highest impact.gain_us (DI5 #53);
+    without impact keys, the first finding with a fix."""
+    fixable = [f for f in findings if f.get("fix")]
+    if any(gain_us(f) is not None for f in fixable):
+        return max(fixable, key=lambda f: gain_us(f) if gain_us(f) is not None else float("-inf"))
+    return fixable[0] if fixable else None
+
+
+def ask_agent(cmd, lines):
+    """--agent (DI12 #60): the finding and fix_ranking lines on CMD's stdin, one command line back.
+    Returns (proposed, refused): proposed "" is "no fix"; refused says why the answer is unusable."""
+    findings, ranking = [], []
+    for line in lines:
+        try:
+            d = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(d, dict) and d.get("event") == "finding":
+            findings.append((d, line))
+        elif isinstance(d, dict) and d.get("event") == "fix_ranking":
+            ranking.append(line)
+    # findings first, in the scripted agent's order (with a fix, highest impact.gain_us first), then fix_ranking
+    findings.sort(key=lambda x: (not x[0].get("fix"), -(gain_us(x[0]) or 0)))
+    feed = "".join(line + "\n" for line in [line for _, line in findings] + ranking)
+    p = subprocess.Popen(cmd, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = p.communicate(feed, timeout=AGENT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        return None, f"no answer within {AGENT_TIMEOUT_S} s"
+    if p.returncode != 0:
+        tail = err.strip().splitlines()[-1:] if err.strip() else []
+        return None, f"the agent exited with status {p.returncode}" + (f": {tail[0]}" if tail else "")
+    out = out.strip().splitlines()
+    if len(out) > 1:
+        return None, f"{len(out)} lines on stdout, the contract is one command line"
+    return (out[0].strip() if out else ""), None
 
 
 def main():
@@ -227,6 +280,8 @@ def main():
     ap.add_argument("--neighbours", type=int, default=2)
     ap.add_argument("--tries", type=int, default=3, help="runs to get a finding before giving up")
     ap.add_argument("--tui", action="store_true", help="show both runs, the proposal and the verdict in tools/tui.py")
+    ap.add_argument("--agent", metavar="CMD", help="shell command that proposes the fix: finding and fix_ranking "
+                    "JSON lines on its stdin, one command line (empty = no fix) on its stdout, within 60 s")
     args = ap.parse_args()
     live = args.tui and sys.stdout.isatty()
 
@@ -246,7 +301,7 @@ def main():
             say("µblame", f"run {i + 1}: observing the consumer…", "36")
             tui = Tui(live) if args.tui else None
             before, findings, _, run1 = run_once(args, tui)
-            finding = next((f for f in findings if f.get("fix")), None)
+            finding = top_finding(findings)
             if tui:
                 tui.close()
             if finding:
@@ -256,7 +311,7 @@ def main():
             say("µblame", "no finding with a fix: nothing for the agent to do", "33")
             return 2
 
-        if refuse_advice(finding):
+        if not args.agent and refuse_advice(finding):
             if args.tui:
                 frame(run1 + [proposal(finding, False, "advice for a code change, not on the allowlist")], live)
             return 2
@@ -269,18 +324,42 @@ def main():
                       f"culprit explains {finding['evidence'].get('culprit_attributed_pct', 0):.0f}%", "36")
         say("µblame", f"fix: $ {finding['fix']}   estimate: p99 → {fmt_us(exp.get('after'))}", "36")
 
-        say("agent", f"applying: $ {finding['fix']}", "35")
-        # Only the finding's own fix: it names every pid of the culprit (DI1 #49),
-        # and the estimate describes exactly that.
-        applied = apply_fix(finding["fix"])
+        agent = args.agent or "scripted"
+        if args.agent:
+            say("agent", f"asking: $ {args.agent}", "35")
+            proposed, refused = ask_agent(args.agent, run1)
+            # judged against the finding the proposal is the fix of, else the top one
+            finding = next((f for f in findings if proposed and f.get("fix") == proposed), finding)
+            exp = finding.get("expected_p99_us") or {}
+        else:  # only the finding's own fix: it names every pid of the culprit (DI1 #49), and
+            proposed, refused = finding["fix"], None  # the estimate describes exactly that
+        if refused is None and not proposed:
+            refused = "no fix proposed"
+        applied = False
+        if refused:
+            say("agent", f"refusing: {refused}", "33")
+        else:
+            say("agent", f"{'proposes' if args.agent else 'applying'}: $ {proposed}", "35")
+            applied = apply_fix(proposed)
+            if not applied:
+                refused = "not on the allowlist or not the user's"
         also_moved = []
-        if applied and finding["finding"] == "cpu_contention":
+        if applied and proposed == finding["fix"] and finding["finding"] == "cpu_contention":
             also_moved = move_same_comm(os.getsid(stress.pid), finding)
-        if args.tui:
-            frame(run1 + [proposal(finding, applied, "on the allowlist, applied" if applied else
-                                   "refused: not on the allowlist or not the user's")], live)
+        tui_proposal = proposal(finding, applied, "on the allowlist, applied" if applied else f"refused: {refused}",
+                                agent, proposed)
         if not applied:
+            line = json.dumps({"event": "fix_verdict", "agent": agent, "proposed": proposed,
+                               "finding": finding["finding"], "fix": finding["fix"], "p99_before_us": before,
+                               "p99_estimated_us": exp.get("after"), "p99_after_us": None, "gain_pct": None,
+                               "verdict": "NOT APPLIED", "refused": refused})
+            say("verdict", f"NOT APPLIED: {refused}; nothing ran", "1;33")
+            print(line, flush=True)
+            if args.tui:
+                frame(run1 + [tui_proposal, line], live)
             return 2
+        if args.tui:
+            frame(run1 + [tui_proposal], live)
 
         time.sleep(0.5)
         say("µblame", "rerun after the fix…", "36")
@@ -298,13 +377,14 @@ def main():
                        f"µblame estimated {fmt_us(target)}", colour)
         left = [f["finding"] for f in after_findings]
         say("verdict", "no findings left" if not left else f"findings left: {', '.join(left)}", colour)
-        line = json.dumps({"event": "fix_verdict", "finding": finding["finding"], "fix": finding["fix"],
+        line = json.dumps({"event": "fix_verdict", "agent": agent, "proposed": proposed,
+                           "finding": finding["finding"], "fix": finding["fix"],
                            "p99_before_us": before, "p99_estimated_us": target, "p99_after_us": after,
                            "gain_pct": round(gain, 1), "verdict": verdict, "findings_left": left,
                            "also_moved": also_moved})
         print(line, flush=True)
         if args.tui:  # the last frame: the rerun, with the before/after panel
-            frame(run2 + [proposal(finding, True, "on the allowlist, applied"), line], live)
+            frame(run2 + [tui_proposal, line], live)
         return 0 if ok else 1
     finally:
         os.killpg(stress.pid, signal.SIGTERM)
