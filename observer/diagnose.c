@@ -38,10 +38,10 @@ static struct diag_msg *msgs;
 static size_t n_msgs, cap_msgs;
 static unsigned long long n_dropped;
 
-static bool sys_read;		      /* cgroup and CPU list read */
-static char cg_path[512];	      /* the cgroup that holds the quota */
-static char cg_cpu_max[64];	      /* its cpu.max, "" = no quota found */
-static char online[256] = "";	      /* /sys/devices/system/cpu/online */
+static bool sys_read;	      /* cgroup and CPU list read */
+static char cg_path[512];     /* the cgroup that holds the quota */
+static char cg_cpu_max[64];   /* its cpu.max, "" = no quota found */
+static char online[256] = ""; /* /sys/devices/system/cpu/online */
 
 void diagnose_start(pid_t target_pid)
 {
@@ -105,7 +105,8 @@ static void read_system(void)
 
 		snprintf(path, sizeof(path), "/sys/fs/cgroup%s/cpu.max",
 			 strcmp(buf, "/") ? buf : "");
-		if (read_line(path, max, sizeof(max)) && strncmp(max, "max", 3)) {
+		if (read_line(path, max, sizeof(max)) &&
+		    strncmp(max, "max", 3)) {
 			snprintf(cg_path, sizeof(cg_path), "%s", buf);
 			snprintf(cg_cpu_max, sizeof(cg_cpu_max), "%s", max);
 			return;
@@ -207,8 +208,8 @@ static bool other_cpus(int cpu, char *out, size_t len)
 		while (i + 1 < DIAG_MAX_CPUS && on[i + 1])
 			i++;
 		used += snprintf(out + used, used < len ? len - used : 0,
-				 a == i ? "%s%d" : "%s%d-%d", any ? "," : "",
-				 a, i);
+				 a == i ? "%s%d" : "%s%d-%d", any ? "," : "", a,
+				 i);
 		any = true;
 	}
 	return any && used < len;
@@ -242,8 +243,9 @@ static void print_finding(FILE *out, const struct diag_finding *f,
 {
 	char cpus[1024];
 
-	fprintf(out, "{\"event\":\"finding\",\"finding\":\"%s\","
-		     "\"target_pid\":%d,\"cpu\":",
+	fprintf(out,
+		"{\"event\":\"finding\",\"finding\":\"%s\","
+		"\"target_pid\":%d,\"cpu\":",
 		f->kind == DIAG_CPU_CONTENTION ? "cpu_contention"
 					       : "cpu_quota_throttling",
 		f->target_pid);
@@ -414,8 +416,8 @@ static int find_quota(FILE *out, const struct run_totals *t)
 			f.messages_affected++;
 			wait += msgs[i].wait_cpu_us;
 		}
-	f.avg_wait_cpu_us = f.messages_affected ? wait / f.messages_affected
-						: 0;
+	f.avg_wait_cpu_us =
+		f.messages_affected ? wait / f.messages_affected : 0;
 	f.cpu = mode_cpu(0);
 	print_finding(out, &f, t, 0, NAN);
 	return 1;
@@ -435,8 +437,9 @@ int diagnose_finish(FILE *out)
 		t.culprits_us += msgs[i].culprits_ran_us;
 	}
 	if (n_dropped)
-		fprintf(stderr, "diagnose: kept the first %zu messages "
-				"(%llu more not diagnosed)\n",
+		fprintf(stderr,
+			"diagnose: kept the first %zu messages "
+			"(%llu more not diagnosed)\n",
 			n_msgs, n_dropped);
 
 	if (n_msgs < DIAG_MIN_MESSAGES ||
