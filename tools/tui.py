@@ -396,6 +396,18 @@ def now_panel(s):
         if h:
             t.append("  <10µs  <100µs  <1ms  <10ms  ≥10ms\n", style=TH["dim"])
             t.append("  " + "".join(f"{v:<{w}}" for v, w in zip(h, (7, 8, 6, 7, 6))) + "\n")
+        ps = d.get("per_syscall")
+        if ps:
+            top = sorted(ps.items(), key=lambda kv: -kv[1].get("count", 0))[:4]
+            t.append("  top ", style=TH["dim"])
+            t.append(" · ".join(f"{k} {v.get('count', 0):,}" for k, v in top) + "\n")
+        if "cpu_percent" in d:
+            t.append("CPU      ", style=TH["dim"])
+            t.append(f"{d['cpu_percent']:.0f}%", style=f"bold {TH['accent']}")
+            t.append(f"  switches {d.get('context_switches', 0):,} ", style=TH["fg"])
+            t.append(f"(vol {d.get('voluntary_switches', 0):,} · invol ", style=TH["dim"])
+            t.append(f"{d.get('involuntary_switches', 0):,}", style=TH["bad"] if d.get("involuntary_switches") else TH["dim"])
+            t.append(f")  migrations {d.get('cpu_migrations', 0):,}\n", style=TH["dim"])
         if "bpf_ns_per_message" in d:
             t.append("COST     ", style=TH["dim"])
             t.append(f"{d['bpf_ns_per_message'] / 1e3:.2f}µs", style=TH["accent"])

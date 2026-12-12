@@ -45,8 +45,9 @@ launch | attach) ;;
 *) usage ;;
 esac
 
-# As root the observer runs directly, otherwise through `sudo -n`: it never
-# prompts, so a missing sudoers rule fails fast with a clear message.
+# As root the observer runs directly, otherwise through `sudo -n` (the
+# passwordless sudoers rule, docs/WORKFLOW.md). Without the rule, ask for the
+# password once, up front, like the original run.sh did.
 sudo=()
 [ "$(id -u)" -eq 0 ] || sudo=(sudo -n)
 
@@ -56,9 +57,12 @@ bazel build //... >/dev/null
 
 bin=$root/bazel-bin
 if [ ${#sudo[@]} -gt 0 ] && ! sudo -n "$bin/observer/observer" --help >/dev/null 2>&1; then
-	echo "error: 'sudo -n $bin/observer/observer' is refused (it would ask for a password)." >&2
-	echo "Run as root (sudo $0 $*), or add the passwordless sudoers rule from docs/WORKFLOW.md." >&2
-	exit 1
+	echo "No passwordless sudo rule for the observer: asking for the password once." >&2
+	sudo -v || {
+		echo "error: sudo refused; run as root (sudo $0 $*)." >&2
+		exit 1
+	}
+	sudo=(sudo)
 fi
 out=$root/results/$workload-$ipc-$role.json
 mkdir -p "$root/results"
