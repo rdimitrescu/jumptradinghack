@@ -43,10 +43,15 @@ the frames without root or workloads; `--once` prints the final frame.
 Each step is the observer's `--all` output piped through `tee` into `tools/tui.py`.
 That is what `--tui` does, but `--tui` and `-o` are exclusive, and the pipe keeps a copy.
 
-Checked with `CPU=7 demo/demo.sh --auto` (concurrent with other workers' runs on the
-same machine): clean → no findings; neighbour → `cpu_contention` (`sh`); quota →
-`cpu_quota_throttling`; fsync → `slow_consumer` (`fsync`, 1.01 per message, p99 131 ms);
-loop → FIXED, p99 4.61 ms → 166 µs (estimate 1.16 ms). No step skipped.
+Checked with `CPU=7 demo/demo.sh --auto` (DI11, #59; concurrent with other workers' runs on
+the same machine), and recorded as `demo/expected-output.txt`: clean → no findings; neighbour →
+`cpu_contention` (`sh`, `HIGH −96%`, p99 3.56 ms → 161 µs); quota → `cpu_quota_throttling`
+(`HIGH −97%`, 28.3 ms → 843 µs); fsync → `slow_consumer` (`fsync`, 1 per message, `UNKNOWN`,
+advice, not a command); loop → FIXED, p99 3.58 ms → 178 µs (estimate 149 µs; the agent also
+moved the second loop, `also_moved`). No step skipped or retried. Every finding key added by
+DI1-DI10 shows in the frames: `pids`, `impact` (the badge), `wait_share_pct` ("% of the wait"),
+`explained_pct`, `breakdown_p99_us` ("p99 msgs"), `evidence.sched` (with `quota_pct` and
+`vol/msg`) and `evidence.observer` ("µblame … µs/msg").
 
 ## Final run: `demo/final-run.sh`
 
