@@ -1,11 +1,15 @@
 #include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <linux/types.h>
@@ -36,6 +40,79 @@ static int parse_pid(const char *str, pid_t *pid)
 
 	*pid = (pid_t)val;
 	return 0;
+}
+
+/*
+ * Under sudo, run the workload as the invoking user rather than as root.
+ * Returns 0 if there is nothing to drop or the drop succeeded.
+ */
+static int drop_privileges(void)
+{
+	const char *uid_str = getenv("SUDO_UID");
+	const char *gid_str = getenv("SUDO_GID");
+	pid_t uid, gid;
+
+	if (getuid() != 0 || !uid_str || !gid_str)
+		return 0;
+	if (parse_pid(uid_str, &uid) || parse_pid(gid_str, &gid))
+		return -1;
+	if (setgroups(0, NULL) || setgid(gid) || setuid(uid))
+		return -1;
+	return 0;
+}
+
+/*
+ * Fork the workload and leave it stopped before execvp(), so the BPF
+ * programs can be attached before it makes its first syscall. The child
+ * stops itself with SIGSTOP; the stop happens after the kill() syscall
+ * returns, so no syscall is left half-observed. Its stdout goes to
+ * /dev/null because the observer's stdout carries the JSON samples.
+ */
+static pid_t spawn_stopped(char **argv)
+{
+	int status, devnull;
+	pid_t child;
+
+	child = fork();
+	if (child < 0) {
+		perror("fork");
+		return -1;
+	}
+	if (child == 0) {
+		devnull = open("/dev/null", O_WRONLY);
+		if (devnull < 0 || dup2(devnull, STDOUT_FILENO) < 0) {
+			perror("redirect stdout");
+			_exit(127);
+		}
+		close(devnull);
+		if (drop_privileges()) {
+			perror("drop privileges");
+			_exit(127);
+		}
+		/* Set after setuid(), which clears it. */
+		prctl(PR_SET_PDEATHSIG, SIGKILL);
+		raise(SIGSTOP);
+		execvp(argv[0], argv);
+		fprintf(stderr, "execvp %s: %s\n", argv[0], strerror(errno));
+		_exit(127);
+	}
+
+	if (waitpid(child, &status, WUNTRACED) < 0 || !WIFSTOPPED(status)) {
+		fprintf(stderr, "Workload did not stop before exec\n");
+		kill(child, SIGKILL);
+		waitpid(child, NULL, 0);
+		return -1;
+	}
+	return child;
+}
+
+static void usage(const char *prog)
+{
+	fprintf(stderr,
+		"Usage: %s PID\n"
+		"       %s -- COMMAND [ARGS...]\n"
+		"The second form starts COMMAND and observes it from its first syscall.\n",
+		prog, prog);
 }
 
 static void stats_add(struct syscall_stats *dst,
@@ -144,14 +221,20 @@ int main(int argc, char **argv)
 	struct syscall_stats prev = {0};
 	struct syscall_stats *percpu = NULL;
 	struct observer_bpf *skel = NULL;
+	pid_t child = -1;
 	int pidfd = -1;
 	int ret = 1;
 	int ncpus;
 	pid_t pid;
 	int err;
 
-	if (argc != 2 || parse_pid(argv[1], &pid)) {
-		fprintf(stderr, "Usage: %s PID\n", argv[0]);
+	if (argc >= 3 && !strcmp(argv[1], "--")) {
+		child = spawn_stopped(&argv[2]);
+		if (child < 0)
+			return 1;
+		pid = child;
+	} else if (argc != 2 || parse_pid(argv[1], &pid)) {
+		usage(argv[0]);
 		return 1;
 	}
 
@@ -159,14 +242,14 @@ int main(int argc, char **argv)
 	if (ncpus <= 0) {
 		fprintf(stderr, "Cannot determine CPU count: %s\n",
 			strerror(-ncpus));
-		return 1;
+		goto out;
 	}
 
 	pidfd = syscall(SYS_pidfd_open, pid, 0);
 	if (pidfd < 0) {
 		fprintf(stderr, "Cannot watch PID %d: %s\n", pid,
 			strerror(errno));
-		return 1;
+		goto out;
 	}
 
 	percpu = calloc(ncpus, sizeof(*percpu));
@@ -194,6 +277,10 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+	if (child > 0 && kill(child, SIGCONT)) {
+		perror("resume workload");
+		goto out;
+	}
 
 	while (!stopping) {
 		err = wait_target_exit(pidfd);
@@ -215,6 +302,14 @@ int main(int argc, char **argv)
 	ret = 0;
 
 out:
+	if (child > 0) {
+		/* Never leave a stopped or orphaned workload behind. */
+		if (ret)
+			kill(child, SIGKILL);
+		else if (stopping)
+			kill(child, SIGTERM);
+		waitpid(child, NULL, 0);
+	}
 	observer_bpf__destroy(skel);
 	free(percpu);
 	if (pidfd >= 0)

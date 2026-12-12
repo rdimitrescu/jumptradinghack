@@ -1,14 +1,17 @@
 #!/bin/bash
-# Usage: ./run.sh <workload> <ipc> [role]
+# Usage: ./run.sh <workload> <ipc> [role] [mode]
 #   workload: market-data | cpu-intensive | io-intensive
 #   ipc:      shm | unix | net
 #   role:     consumer (default) | producer
+#   mode:     launch (default): the observer starts the target, so it sees
+#                               every syscall from the first one
+#             attach:           the observer attaches to an already running PID
 # Output:     results/<workload>-<ipc>-<role>.json (one JSON object per line)
 
 set -euo pipefail
 
 usage() {
-	echo "Usage: $0 <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer]" >&2
+	echo "Usage: $0 <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer] [launch|attach]" >&2
 	exit 1
 }
 
@@ -16,6 +19,7 @@ usage() {
 workload=$1
 ipc=$2
 role=${3:-consumer}
+mode=${4:-launch}
 
 case $workload in
 market-data) prefix=md ;;
@@ -33,6 +37,11 @@ esac
 
 case $role in
 consumer | producer) ;;
+*) usage ;;
+esac
+
+case $mode in
+launch | attach) ;;
 *) usage ;;
 esac
 
@@ -57,23 +66,58 @@ trap cleanup EXIT
 # Workloads open their input files relative to the variant directory.
 cd "$root/$workload/$dir"
 
-"$bin/$workload/$prefix-$ipc-producer" >/dev/null &
-producer=$!
-pids+=("$producer")
-sleep 0.5
+producer_bin=$bin/$workload/$prefix-$ipc-producer
+consumer_bin=$bin/$workload/$prefix-$ipc-consumer
 
-"$bin/$workload/$prefix-$ipc-consumer" >/dev/null &
-consumer=$!
-pids+=("$consumer")
+if [ "$mode" = attach ]; then
+	"$producer_bin" >/dev/null &
+	producer=$!
+	pids+=("$producer")
+	sleep 0.5
 
-target=$producer
-[ "$role" = consumer ] && target=$consumer
+	"$consumer_bin" >/dev/null &
+	consumer=$!
+	pids+=("$consumer")
 
-$sudo "$bin/observer/observer" "$target" >"$out" &
-pids+=("$!")
+	target=$producer
+	[ "$role" = consumer ] && target=$consumer
 
-wait "$consumer" "$producer" || true
-# Let the observer emit the last interval.
-sleep 1.5
+	$sudo "$bin/observer/observer" "$target" >"$out" &
+	pids+=("$!")
+
+	wait "$consumer" "$producer" || true
+else
+	# The observer starts the target and resumes it only once its BPF
+	# programs are attached; it prints "Watching PID" at that point.
+	log=$(mktemp)
+	observe() {
+		$sudo "$bin/observer/observer" -- "$1" >"$out" 2>"$log" &
+		observer=$!
+		pids+=("$observer")
+		until grep -q "Watching PID" "$log"; do
+			kill -0 "$observer" 2>/dev/null || { cat "$log" >&2; exit 1; }
+			sleep 0.05
+		done
+	}
+
+	if [ "$role" = producer ]; then
+		observe "$producer_bin"
+		sleep 0.5 # the producer must be listening before the consumer starts
+		"$consumer_bin" >/dev/null &
+		other=$!
+	else
+		"$producer_bin" >/dev/null &
+		other=$!
+		sleep 0.5
+		observe "$consumer_bin"
+	fi
+	pids+=("$other")
+
+	wait "$observer" "$other" || true
+	rm -f "$log"
+fi
+
+# In attach mode, let the observer emit the last interval.
+[ "$mode" = attach ] && sleep 1.5
 
 echo "Observer output: $out ($(wc -l <"$out") samples)"
