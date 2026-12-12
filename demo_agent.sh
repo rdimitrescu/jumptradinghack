@@ -41,6 +41,8 @@ if [ "${1:-}" = --tui-only ]; then
 	exit 0
 fi
 
+command -v stress-ng >/dev/null || { echo "stress-ng is not installed: sudo apt install -y stress-ng" >&2; exit 1; }
+command -v taskset >/dev/null || { echo "taskset is missing (package util-linux)" >&2; exit 1; }
 bazel build //... >/dev/null 2>&1 || { echo "build failed: run bazel build //..." >&2; exit 1; }
 OBS=$ROOT/bazel-bin/observer/observer
 if [ "$(id -u)" -ne 0 ] && ! sudo -n "$OBS" --help >/dev/null 2>&1; then
@@ -62,7 +64,7 @@ observe() { # output file: one run of the market-data consumer pinned to $CPU, o
 		../../bazel-bin/market-data/md-unix-producer >/dev/null &
 		p=$!
 		sleep 0.5
-		"${SUDO[@]}" "$OBS" --all -q -- taskset -c "$CPU" ../../bazel-bin/market-data/md-unix-consumer >"$1" 2>/dev/null
+		"${SUDO[@]}" "$OBS" --all -q -- taskset -c "$CPU" ../../bazel-bin/market-data/md-unix-consumer >"$1" 2>"$1.err"
 		wait $p 2>/dev/null
 	)
 }
@@ -100,6 +102,12 @@ for _ in 1 2 3 4 5 6 7 8; do
 done
 echo "done"
 python3 tools/demo_view.py view "$TMP/before.json"
+if ! grep -q '"event":"message"' "$TMP/before.json" 2>/dev/null && ! grep -q '"event": "message"' "$TMP/before.json" 2>/dev/null; then
+	printf "\n  ${R}µblame recorded no messages: the observer did not run.${N}\n"
+	sed 's/^/    /' "$TMP/before.json.err" 2>/dev/null | head -5
+	printf "  Check: bazel build //...  ·  sudo works for bazel-bin/observer/observer  ·  run from the repo root.\n"
+	exit 1
+fi
 if ! python3 tools/demo_view.py has-finding "$TMP/before.json"; then
 	printf "\n  ${Y}The scheduler gave the consumer its CPU in time on every run, so there was nothing to fix.${N}\n"
 	printf "  ${Y}Run ./demo_agent.sh again (or NEIGHBOURS=6 ./demo_agent.sh for a noisier neighbour).${N}\n"
