@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compact, colourful views for demo.sh: one run, or before vs after. Reads µblame JSON lines."""
+"""Compact, colourful views for demo_agent.sh: one run, or before vs after. Reads µblame JSON lines."""
 import json
 import sys
 

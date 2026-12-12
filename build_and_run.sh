@@ -9,4 +9,4 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 bazel build //...
-exec demo/final-run.sh
+exec tools/final-run.sh
