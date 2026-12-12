@@ -19,9 +19,9 @@ demo/demo.sh --auto | tee demo/expected-output.txt
 | 4. CPU quota 1 % | latency ≈ 100–200 ms, waiting for a CPU, but culprits cover a small share: throttling, not contention |
 | 5. Cost | BPF run time per message (≈ 14 µs per message, ≈ 4 % of p50 on this run) |
 | 6. Findings and fix ranking (D, B) | runs automatically once `--diagnose` / `--rank` are built; skipped otherwise |
-| 7. CI regression gate (E) | runs automatically once the regression script exists; skipped otherwise |
+| 7. CI regression gate (E) | `tools/regress.py check --target io-net` against the net-iovec baseline: syscalls/msg 2.03 → 4.01, **FAIL**, with the reason |
 
-Each step runs real workloads (`scenarios/run.sh`); the whole demo takes ~40 s.
+Each step runs real workloads (`scenarios/run.sh`, `tools/regress.py`); the whole demo takes about a minute.
 
 ## Final run: `demo/final-run.sh`
 

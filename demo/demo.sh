@@ -103,15 +103,13 @@ else
 	step "6. Findings and fix ranking (D, B): not built yet, skipped"
 fi
 
-if [ -x tools/regress.py ] || [ -x tools/regression.sh ] || [ -x docs/scripts/regression.sh ]; then
+if [ -x tools/regress.py ] && [ -f tools/regress-baseline.json ]; then
 	step "7. CI regression gate on counts (E)" \
-		"Counts (syscalls per message) are stable on noisy CI machines; timings are not."
-	for t in tools/regress.py tools/regression.sh docs/scripts/regression.sh; do
-		if [ -x "$t" ]; then
-			"$t" || true
-			break
-		fi
-	done
+		"Baseline: net-sock-iovec (one readv per 64 messages)." \
+		"'New version': net-sock (one recv per message). Same app, same data." \
+		"Counts per message are stable on noisy CI machines; timings are not."
+	tools/regress.py check --target io-net --name net-consumer ||
+		echo "  -> the gate fails, and says why (exit $?)"
 else
 	step "7. CI regression gate (E): not built yet, skipped"
 fi
