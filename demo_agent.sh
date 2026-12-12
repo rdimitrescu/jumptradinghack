@@ -13,7 +13,7 @@ cd "$(dirname "$0")" || exit 1
 ROOT=$PWD
 CPU=${CPU:-$(($(nproc) - 1))}
 TMP=$(mktemp -d)
-B="\033[1m"; R="\033[1;31m"; G="\033[1;32m"; Y="\033[1;33m"; C="\033[1;36m"; D="\033[2m"; N="\033[0m"
+B="\033[1m"; R="\033[1;31m"; G="\033[1;32m"; Y="\033[1;33m"; C="\033[1;36m"; N="\033[0m"
 auto=${DEMO_AUTO:-}
 
 banner() { # step title, colour
@@ -127,14 +127,19 @@ banner "4 · THE VERDICT" "$G"
 python3 tools/demo_view.py compare "$TMP/before.json" "$TMP/after.json"
 
 if [ -z "$auto" ]; then
-	printf "\n  ${B}How to read the µblame TUI${N} (opens next: the run BEFORE the fix, then AFTER):\n"
+	printf "\n  ${B}How to read the µblame TUI${N}\n"
 	printf "   ${B}top-left${N}     the line = latency of each message over time; the strip under it =\n"
 	printf "                why: ${R}red${N} = waiting for a CPU, ${Y}yellow${N} = waiting in the queue\n"
 	printf "   ${B}top-right${N}    p99 and the WHY in %%, with a one-line verdict\n"
 	printf "   ${B}culprits${N}     who held the consumer's CPU and how much of the wait it explains\n"
 	printf "   ${B}bottom-left${N}  µblame's diagnosis: the problem, the \$ fix command, the expected p99\n"
-	printf "\n  ${D}Enter opens the TUI (q closes each run, Ctrl-C ends).${N} "
-	read -r _ </dev/tty || exit 0
-	tui "$TMP/before.json" 0.001
-	tui "$TMP/after.json" 0.001
+	while :; do
+		printf "\n  Open a run in the TUI:  ${B}[b]${N} before the fix   ${B}[a]${N} after the fix   ${B}[Enter]${N} finish  "
+		read -r choice </dev/tty || break
+		case $choice in
+		b | B) tui "$TMP/before.json" 0.001 ;;
+		a | A) tui "$TMP/after.json" 0.001 ;;
+		*) break ;;
+		esac
+	done
 fi
