@@ -70,3 +70,20 @@ Needs Python 3 and `rich`, no root.
 │   F                          5.17 ms            1.54 ms              3.62 ms           3.8 µs   stress-ng-cpu                  │
 │   NVDA                       5.17 ms            1.53 ms              3.64 ms           4.3 µs   stress-ng-cpu                  │
 ```
+
+## Keys and themes
+
+Borrowed from `adbtop` (a ratatui TUI for Android), adapted to a read-only view:
+a key-hint bar at the bottom, and keys read from `/dev/tty` (stdin is the JSON stream).
+
+| Key | Action |
+| --- | ------ |
+| `q` | quit |
+| `space` | pause the display (data keeps being read; resume shows the current state) |
+| `t` | next theme: default, gruvbox, nord, mono (for projectors) |
+| `?` | help: what each panel means |
+
+The latency panel shows a sparkline of the **latency of each message, oldest → newest**
+(last 44 messages), so a short run still shows its shape: in the neighbour scenario it
+jumps from ~3 ms to ~7 ms when stress-ng takes the core for its time slice.
+Checked in a pseudo-terminal: `t`, `space`, `?` and `q` take effect; `q` leaves no process.
