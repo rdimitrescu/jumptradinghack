@@ -20,6 +20,7 @@ import argparse
 import collections
 import json
 import math
+import re
 import sys
 import threading
 import time
@@ -546,6 +547,12 @@ def impact_badge(t, imp):
         t.append(f" −{imp['gain_pct']:.0f}% p99", style=TH["good"])
 
 
+def short_paths(cmd):
+    """A cgroup file in a fix, as the panel shows the cgroup: `…/<cgroup>/cpu.max`. Screen only:
+    agent_loop.py applies the `fix` from the JSON."""
+    return re.sub(r"/sys/fs/cgroup/\S+", lambda m: "…/" + "/".join(m.group(0).rsplit("/", 2)[-2:]), cmd)
+
+
 def diagnosis_panel(s):
     out = []
     compact = len(s.findings) > 1  # several causes (#57): what, its share, the fix, the p99
@@ -557,7 +564,7 @@ def diagnosis_panel(s):
         t.append("▲ ", style=TH["bad"])
         t.append(kind, style=f"bold {TH['accent']}")
         impact_badge(t, e.get("impact") or {})
-        if compact and "wait_share_pct" in ev:
+        if compact and ev.get("wait_share_pct") is not None:
             t.append(f"  {ev['wait_share_pct']:.0f}% of the wait", style=f"bold {TH['fg']}")
         elif e.get("cpu") is not None:
             t.append(f"  cpu {e['cpu']}", style=TH["dim"])
@@ -582,30 +589,37 @@ def diagnosis_panel(s):
             t.append(human, style=f"bold {TH['accent']}")
             t.append(f"\n  …/{cg.get('path', '').rsplit('/', 1)[-1]}", style=TH["dim"])
         facts = []
-        if "wait_share_pct" in ev:  # two causes in one run (#57): this one's share
+        if ev.get("wait_share_pct") is not None:  # two causes in one run (#57): this one's share
             facts.append(f"{ev['wait_share_pct']:.0f}% of the wait")
-        if "wait_cpu_share_pct" in ev:
+        if ev.get("wait_cpu_share_pct") is not None:
             facts.append(f"wait cpu {ev['wait_cpu_share_pct']:.0f}% of latency")
-        if "queued_share_pct" in ev:
+        if ev.get("queued_share_pct") is not None:
             facts.append(f"queued {ev['queued_share_pct']:.0f}% of latency")
-        if "culprit_attributed_pct" in ev:
+        if ev.get("culprit_attributed_pct") is not None:
             facts.append(f"culprit explains {ev['culprit_attributed_pct']:.0f}%")
         if facts and not compact:
             t.append("\n  " + " · ".join(facts), style=TH["dim"])
+        full = None  # the fix as D gave it, when the panel shows a shortened form
         if e.get("fix"):
+            # a grid, so a long command or advice wraps under itself and not at column 0
+            g = Table.grid()
+            g.add_column(no_wrap=True)
+            g.add_column()
             if kind in COMMAND_FIXES:
                 for cmd in e["fix"].split("; "):  # one command per pid (#49)
-                    t.append("\n  $ ", style=TH["dim"])
-                    t.append(cmd, style=f"bold {TH['good']}")
+                    g.add_row(Text("  $ ", style=TH["dim"]), Text(short_paths(cmd), style=f"bold {TH['good']}"))
+                if short_paths(e["fix"]) != e["fix"]:
+                    full = e["fix"]
             else:  # advice, not a command (#55)
-                t.append("\n  advice ", style=TH["dim"])
-                t.append(e["fix"], style=TH["good"])
+                g.add_row(Text("  advice ", style=TH["dim"]), Text(e["fix"], style=TH["good"]))
+            out += [t, g]
+            t = Text()
         exp = e.get("expected_p99_us")
         if exp and not (compact and exp.get("after") is None):  # the badge already gives the gain
             after = fmt_us(exp.get("after")) if exp.get("after") is not None else "lower (not estimated)"
             t.append(f"\n  p99 {fmt_us(exp.get('before'))} → {after}", style=TH["good"])
             t.append(f" ({e.get('confidence', '')})", style=TH["dim"])
-            if "explained_pct" in ev and not compact:
+            if ev.get("explained_pct") is not None and not compact:
                 t.append(f"  explains {ev['explained_pct']:.0f}% of p99", style=TH["dim"])
         bd = ev.get("breakdown_p99_us")
         if bd and not compact:  # where the slowest messages' time went (#52)
@@ -617,9 +631,10 @@ def diagnosis_panel(s):
         if sched:
             short = {"cpu_percent": "cpu %", "voluntary": "vol", "involuntary": "invol", "migrations": "migr",
                      "voluntary_per_message": "vol/msg"}
-            cross.append("sched " + " ".join(
-                f"{short.get(k, k.replace('_', ' '))} {v:g}" if isinstance(v, (int, float)) else f"{k} {v}"
-                for k, v in sched.items()))
+            items = [f"{short.get(k, k.replace('_', ' '))} {v:g}" if isinstance(v, (int, float)) else f"{k} {v}"
+                     for k, v in sched.items() if v is not None]
+            if items:
+                cross.append("sched " + " ".join(items))
         obs = ev.get("observer") or {}
         if obs:
             o = "µblame"
@@ -627,10 +642,16 @@ def diagnosis_panel(s):
                 o += f" {fmt_us(obs['ns_per_message'] / 1e3)}/msg"
             if obs.get("share_of_latency_pct") is not None:
                 o += f" ({obs['share_of_latency_pct']:g}% of latency)"
-            cross.append(o)
+            if o != "µblame":
+                cross.append(o)
         if cross and not compact:
             t.append("\n  " + " · ".join(cross), style=TH["dim"])
-        out.append(t)
+        if t.plain:
+            out.append(t[1:] if t.plain.startswith("\n") else t)
+        if full:  # one line, cut at the panel edge rather than broken inside a word
+            line = Text("  full ", style=TH["dim"], no_wrap=True, overflow="ellipsis")
+            line.append(full, style=TH["good"])
+            out.append(line)
     r = s.ranking
     # With impact grades (#53) the findings already say what each fix buys.
     if r is not None and not any("impact" in e for e in s.findings):
@@ -645,9 +666,12 @@ def diagnosis_panel(s):
             t.append("\n  nothing to fix: nobody held the consumer's CPU;\n  the latency is its own pace (queued)",
                      style=TH["good"])
         for i, f in enumerate(fixes[:3], 1):
-            gain = f.get("gain_pct", 0)
+            gain = f.get("gain_pct")
             t.append(f"\n  {i}. {f.get('fix', '?')}", style=TH["fg"])
             t.append(f"\n     → p99 {fmt_us(f.get('p99_after_us'))}", style=TH["good"])
+            if gain is None:
+                t.append("  –", style=TH["dim"])
+                continue
             t.append(f"  −{gain:.0f}%", style=f"bold {TH['good'] if gain >= 5 else TH['dim']}")
             if gain < 5:
                 t.append("  not worth it", style=TH["dim"])
@@ -768,7 +792,7 @@ def render(s):
             # left and most of the row; the slowest messages are a narrow list beside it
             loop = s.proposal is not None or s.verdict is not None
             bot.split_row(Layout(loop_panel(s) if loop else diagnosis_panel(s), ratio=4),
-                          Layout(slowest_compact(s, rows=8), ratio=1, minimum_size=34))
+                          Layout(slowest_compact(s, rows=8), ratio=1, minimum_size=36))
             bodies = [top, mid, bot]
         lay.split_column(Layout(header(s), size=1), *bodies, Layout(footer(s), size=1))
         # no outer Panel: its blank top/bottom lines pushed the key bar off the screen
