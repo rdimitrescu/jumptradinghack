@@ -114,8 +114,8 @@ class State:
             if ev == "message":
                 self._message(d)
             elif ev == "finding":
-                self.findings.append(d)
-                del self.findings[:-4]
+                if len(self.findings) < 4:  # D prints the top finding first: keep it
+                    self.findings.append(d)
             elif ev == "fix_ranking":
                 self.ranking = d
             elif ev is None:
@@ -204,7 +204,7 @@ class LatencyChart:
         yield Segment(f"{'cause':>{ylab - 1}} ", dim)
         for i in range(w):
             d = dom[i * 2] or dom[i * 2 + 1]
-            yield Segment("▀", Style(color=TH[d])) if d else Segment(" ")
+            yield Segment("▀", Style.parse(TH[d])) if d else Segment(" ")
         yield Segment("\n")
         right = "now" if not s.done else f"+{fmt_t(span / 1e9)}"
         mid = f"+{fmt_t(span / 2e9)}"
@@ -375,17 +375,22 @@ def now_panel(s):
             t.append(f"{words[p]:<21}", style=f"bold {TH[p]}" if share >= 50 else TH["fg"])
             t.append(f"{fmt_us(v / len(have)):>9}\n", style=TH["dim"])
         main = max(range(3), key=lambda k: sums[k])
-        verdict = {"queued": "→ the consumer is too slow for the feed",
-                   "wait_cpu": "→ another task is taking the consumer's CPU",
-                   "kernel": "→ time goes in the kernel / socket path"}[PARTS[main]]
-        if PARTS[main] == "wait_cpu":
-            kinds = {f.get("finding") for f in s.findings}
-            cov = (s.last_sample or {}).get("culprit_attributed_pct")
-            if "cpu_quota_throttling" in kinds and "cpu_contention" not in kinds:
-                verdict = "→ throttled by its own CPU quota (cgroup)"
-            elif cov is not None and cov < 50 and "cpu_contention" not in kinds:
-                verdict = "→ waiting for a CPU, but no task explains it (quota?)"
-        t.append(f"  {verdict}\n", style=f"bold {TH[PARTS[main]]}")
+        if s.findings:  # D's top finding is the verdict (the TUI has no logic of its own)
+            t.append("  µblame ", style=TH["dim"])
+            t.append(f"{finding_verdict(s.findings[0])}\n", style=f"bold {TH['bad']}")
+        elif diagnosed(s):  # --diagnose ran to the end and found nothing
+            t.append("  µblame ", style=TH["dim"])
+            t.append("no findings: nothing to fix\n", style=f"bold {TH['good']}")
+        else:  # before the findings: the TUI's own guess, from the split alone
+            verdict = {"queued": "→ the consumer is too slow for the feed",
+                       "wait_cpu": "→ another task is taking the consumer's CPU",
+                       "kernel": "→ time goes in the kernel / socket path"}[PARTS[main]]
+            if PARTS[main] == "wait_cpu":
+                cov = (s.last_sample or {}).get("culprit_attributed_pct")
+                if cov is not None and cov < 50:
+                    verdict = "→ waiting for a CPU, no task explains it (quota?)"
+            t.append("  live ", style=TH["dim"])
+            t.append(f"{verdict}\n", style=f"bold {TH[PARTS[main]]}")
         t.append("\n")
     d = s.last_sample or {}
     if d:
@@ -478,20 +483,81 @@ def slowest_panel(s, rows, detail=False):
     return panel(t, "Slowest messages · what each one was waiting for")
 
 
+# Findings whose `fix` is a command a person can run; any other kind (slow_consumer,
+# #55) gets advice: it is shown as text, never behind a `$` prompt.
+COMMAND_FIXES = ("cpu_contention", "cpu_quota_throttling")
+
+
+def who(c):
+    """Culprit group: `comm (pid)`, or `comm (pids a, b)` once D groups by comm (#49)."""
+    pids = c.get("pids") or []
+    if len(pids) > 1:
+        return f"{c.get('comm')} (pids {', '.join(str(p) for p in pids)})"
+    return f"{c.get('comm')} ({c.get('pid')})"
+
+
+def diagnosed(s):
+    """Did --diagnose run to the end? It prints `fix_ranking` just before the findings and
+    implies --sched and --per-syscall (#54); --rank alone has neither in its Samples."""
+    d = s.last_sample or {}
+    return s.done and s.ranking is not None and "cpu_percent" in d and "per_syscall" in d
+
+
+def finding_verdict(e):
+    """One line for the Now panel, from D's finding (no diagnosis logic here)."""
+    kind = e.get("finding", "finding")
+    c = e.get("culprit") or {}
+    sc = e.get("syscall") or {}
+    if kind == "cpu_contention" and c:
+        n = len(c.get("pids") or [])
+        where = f" CPU {e['cpu']}" if e.get("cpu") is not None else " CPU"
+        return f"▲ {c.get('comm')}{f' ×{n}' if n > 1 else ''} takes its{where}"
+    if kind == "cpu_quota_throttling":
+        return "▲ throttled by its own CPU quota (cgroup)"
+    if kind == "slow_consumer":
+        name = f": {sc['name']}" if sc.get("name") else ""
+        return f"▲ slow consumer{name} on the message path"
+    return f"▲ {kind}"
+
+
+def impact_badge(t, imp):
+    grade = imp.get("grade")
+    if not grade:
+        return
+    style = {"high": f"bold {TH['bg']} on {TH['bad']}", "medium": f"bold {TH['bg']} on {TH['accent']}"}
+    t.append("  ")
+    t.append(f" {grade.upper()} ", style=style.get(grade, f"bold {TH['fg']} on {TH['panel']}"))
+    if imp.get("gain_pct") is not None:
+        t.append(f" −{imp['gain_pct']:.0f}% p99", style=TH["good"])
+
+
 def diagnosis_panel(s):
     out = []
+    compact = len(s.findings) > 1  # several causes (#57): what, its share, the fix, the p99
     for e in s.findings:
         c = e.get("culprit") or {}
         ev = e.get("evidence") or {}
+        kind = e.get("finding", "finding")
         t = Text()
         t.append("▲ ", style=TH["bad"])
-        t.append(e.get("finding", "finding"), style=f"bold {TH['accent']}")
-        if "cpu" in e:
+        t.append(kind, style=f"bold {TH['accent']}")
+        impact_badge(t, e.get("impact") or {})
+        if compact and "wait_share_pct" in ev:
+            t.append(f"  {ev['wait_share_pct']:.0f}% of the wait", style=f"bold {TH['fg']}")
+        elif e.get("cpu") is not None:
             t.append(f"  cpu {e['cpu']}", style=TH["dim"])
         if c:
-            t.append(f"  {c.get('comm')} ({c.get('pid')})", style="bold")
+            t.append(f"  {who(c)}", style="bold")
+        sc = e.get("syscall") or {}
+        if sc.get("name"):  # slow_consumer (#55): the syscall on the message path
+            t.append("\n  syscall ", style=TH["dim"])
+            t.append(sc["name"], style=f"bold {TH['accent']}")
+            if sc.get("per_message") is not None:
+                t.append(f"  {sc['per_message']:g} per message", style=TH["fg"])
+            if sc.get("slow_calls") is not None:
+                t.append(f" · {sc['slow_calls']:,} slow calls", style=TH["dim"])
         cg = e.get("cgroup") or {}
-        if cg.get("cpu_max"):
+        if cg.get("cpu_max") and not compact:
             parts = cg["cpu_max"].split()
             human = cg["cpu_max"]
             if len(parts) == 2 and parts[0] != "max":
@@ -501,24 +567,60 @@ def diagnosis_panel(s):
             t.append(human, style=f"bold {TH['accent']}")
             t.append(f"\n  …/{cg.get('path', '').rsplit('/', 1)[-1]}", style=TH["dim"])
         facts = []
+        if "wait_share_pct" in ev:  # two causes in one run (#57): this one's share
+            facts.append(f"{ev['wait_share_pct']:.0f}% of the wait")
         if "wait_cpu_share_pct" in ev:
             facts.append(f"wait cpu {ev['wait_cpu_share_pct']:.0f}% of latency")
+        if "queued_share_pct" in ev:
+            facts.append(f"queued {ev['queued_share_pct']:.0f}% of latency")
         if "culprit_attributed_pct" in ev:
             facts.append(f"culprit explains {ev['culprit_attributed_pct']:.0f}%")
-        if facts:
+        if facts and not compact:
             t.append("\n  " + " · ".join(facts), style=TH["dim"])
         if e.get("fix"):
-            t.append("\n  $ ", style=TH["dim"])
-            t.append(e["fix"], style=f"bold {TH['good']}")
+            if kind in COMMAND_FIXES:
+                for cmd in e["fix"].split("; "):  # one command per pid (#49)
+                    t.append("\n  $ ", style=TH["dim"])
+                    t.append(cmd, style=f"bold {TH['good']}")
+            else:  # advice, not a command (#55)
+                t.append("\n  advice ", style=TH["dim"])
+                t.append(e["fix"], style=TH["good"])
         exp = e.get("expected_p99_us")
-        if exp:
+        if exp and not (compact and exp.get("after") is None):  # the badge already gives the gain
             after = fmt_us(exp.get("after")) if exp.get("after") is not None else "lower (not estimated)"
             t.append(f"\n  p99 {fmt_us(exp.get('before'))} → {after}", style=TH["good"])
             t.append(f" ({e.get('confidence', '')})", style=TH["dim"])
+            if "explained_pct" in ev and not compact:
+                t.append(f"  explains {ev['explained_pct']:.0f}% of p99", style=TH["dim"])
+        bd = ev.get("breakdown_p99_us")
+        if bd and not compact:  # where the slowest messages' time went (#52)
+            t.append("\n  p99 msgs ", style=TH["dim"])
+            t.append(" · ".join(f"{PART_LABEL.get(k, k)} {fmt_us(bd[k])}" for k in PARTS if k in bd),
+                     style=TH["dim"])
+        cross = []  # second, independent measurements (#56, #58)
+        sched = ev.get("sched") or {}
+        if sched:
+            cross.append("sched " + " ".join(
+                f"{k.replace('_', ' ')} {v:g}" if isinstance(v, (int, float)) else f"{k} {v}"
+                for k, v in sched.items()))
+        obs = ev.get("observer") or {}
+        if obs:
+            o = "µblame"
+            if obs.get("ns_per_message") is not None:
+                o += f" {fmt_us(obs['ns_per_message'] / 1e3)}/msg"
+            if obs.get("share_of_latency_pct") is not None:
+                o += f" ({obs['share_of_latency_pct']:g}% of latency)"
+            cross.append(o)
+        if cross and not compact:
+            t.append("\n  " + " · ".join(cross), style=TH["dim"])
         out.append(t)
     r = s.ranking
-    if r is not None:
+    # With impact grades (#53) the findings already say what each fix buys.
+    if r is not None and not any("impact" in e for e in s.findings):
         t = Text()
+        if diagnosed(s) and not s.findings:
+            t.append("✓ no findings", style=f"bold {TH['good']}")
+            t.append(" (--diagnose, end of run)\n", style=TH["dim"])
         t.append("FIX RANKING ", style=TH["dim"])
         t.append(f"p99 now {fmt_us(r.get('p99_us'))}", style=TH["fg"])
         fixes = r.get("fixes") or []
@@ -533,7 +635,10 @@ def diagnosis_panel(s):
             if gain < 5:
                 t.append("  not worth it", style=TH["dim"])
         out.append(t)
-    if not out:
+    if not out and not s.done:
+        out = [Text("findings at the end of the run\n(-d or target exit; Ctrl-C would end the TUI too)",
+                    style=TH["dim"])]
+    elif not out:
         out = [Text("findings (--diagnose) and the fix ranking (--rank)\nland here; --tui turns them on",
                     style=TH["dim"])]
     return panel(Group(*out), "Diagnosis & fixes")
@@ -587,7 +692,10 @@ def render(s):
             mid.split_row(Layout(distribution_panel(s), ratio=3),
                           Layout(culprit_panel(s), ratio=2))
             bot = Layout(name="bot")
-            bot.split_row(Layout(slowest_panel(s, rows=8), ratio=3), Layout(diagnosis_panel(s), ratio=2))
+            # D's richer findings (#53 on) need the room more than the slowest messages do
+            wide = any("impact" in e for e in s.findings)
+            bot.split_row(Layout(slowest_panel(s, rows=8), ratio=1 if wide else 3),
+                          Layout(diagnosis_panel(s), ratio=1 if wide else 2))
             bodies = [top, mid, bot]
         lay.split_column(Layout(header(s), size=1), *bodies, Layout(footer(s), size=1))
         return Panel(lay, box=box.SIMPLE, padding=0, style=f"on {TH['bg']}")

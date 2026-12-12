@@ -93,3 +93,32 @@ Pages: `1` Overview, `2` Messages (40 slowest), `3` Help. Keys: `space` pause, `
 ![neighbour scenario](img/tui-neighbour.png)
 
 ![io-intensive baseline](img/tui-io.png)
+
+## Findings in the TUI (DI13, #61)
+
+The TUI shows D's JSON and adds no diagnosis of its own (`docs/PLAN.md`).
+
+- **Verdict line (Now).** Once D's findings arrive, the verdict is the top finding,
+  prefixed `µblame` (`▲ sh ×2 takes its CPU 7`, `▲ throttled by its own CPU quota`,
+  `▲ slow consumer: fsync on the message path`). After a `--diagnose` run with no
+  finding it reads `µblame no findings: nothing to fix`. Before that, the split-based
+  guess is still shown but is labelled `live`.
+- **Findings are end-of-run.** While the run is going, the Diagnosis panel says
+  "findings at the end of the run (-d or target exit)". Ctrl-C ends the TUI along with
+  the observer, so the demo always uses `-d` or launch mode.
+- **Diagnosis panel.** Each new key is shown when it is present and skipped when it is
+  absent, so today's findings render as before:
+
+| Key | Shown as |
+| --- | -------- |
+| `impact.grade`, `impact.gain_pct` (#53) | badge `HIGH −58% p99` after the finding name. Findings keep D's order. When findings carry `impact`, the fix ranking is hidden (it repeats the gains) and the panel gets more width. |
+| `culprit.pids` (#49) | `sh (pids 5121, 5122)`, plus one `$ taskset …` line per command in the `; `-joined fix |
+| `evidence.explained_pct`, `evidence.breakdown_p99_us` (#52) | `explains 58% of p99` after the p99 line; `p99 msgs queued … · wait cpu … · kernel …` |
+| `evidence.sched`, `evidence.observer` (#56, #58) | one dim line: `sched involuntary 40 migrations 0 · µblame 0.8µs/msg (0.02% of latency)` |
+| `slow_consumer`: `syscall`, `queued_share_pct` (#55) | `syscall fsync 1 per message · 2,069 slow calls`. Its fix is printed as `advice …`, never behind a `$` prompt: only `cpu_contention` and `cpu_quota_throttling` fixes are commands. |
+| two findings, `evidence.wait_share_pct` (#57) | compact form: each finding shows its badge, `62% of the wait`, the fix and (if estimated) p99 before → after |
+
+These were checked with hand-written JSON lines (the D keys from #52, #53, #55-#58
+are not all on `main` yet) piped into `tools/tui.py --once`; the recorded runs in
+`results/scenarios/` render the same Diagnosis panel as before, and only the verdict
+line changes (`live →` / `µblame ▲`).
