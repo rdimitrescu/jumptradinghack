@@ -2,26 +2,46 @@
 
 ## Demo: `demo/demo.sh`
 
-The 3-minute story, end to end, in one script. By default it pauses before each
-step (press Enter) for presenting live; `--auto` runs straight through.
-`demo/expected-output.txt` is the recorded transcript (plan B if anything fails live):
+The story, told in the TUI (TUI-first since DI13, #61). Every step runs a real workload
+under the observer with every feature and `-d $DUR` (default 5 s), so D's findings arrive
+at the end of the run and the step stops on the TUI's final frame (press `q` to go on).
+`--auto` runs straight through and prints each final frame instead
+(`tools/tui.py --once`); `demo/demo.sh --auto | tee demo/expected-output.txt` records
+plan B.
 
 ```console
-demo/demo.sh                 # live, step by step
-demo/demo.sh --auto | tee demo/expected-output.txt
+demo/demo.sh                 # live, one TUI per step
+CPU=7 demo/demo.sh --auto    # no pauses, final frames on stdout
 ```
 
-| Step | What the audience sees |
-| ---- | ---------------------- |
-| 1. The required observer is blind | cpu-intensive/shm: 68 s at 100 % CPU, 8 syscalls in total |
-| 2. Clean run | TUI frame: latency mostly queueing, p50 ≈ 0.25 ms |
-| 3. Noisy neighbour (`stress-ng` on the consumer's core) | latency ×20, 87 % "waiting for a CPU", culprit `stress-ng-cpu` |
-| 4. CPU quota 1 % | latency ≈ 100–200 ms, waiting for a CPU, but culprits cover a small share: throttling, not contention |
-| 5. Cost | BPF run time per message (≈ 14 µs per message, ≈ 4 % of p50 on this run) |
-| 6. Findings and fix ranking (D, B) | runs automatically once `--diagnose` / `--rank` are built; skipped otherwise |
-| 7. CI regression gate (E) | `tools/regress.py check --target io-net` against the net-iovec baseline: syscalls/msg 2.03 → 4.01, **FAIL**, with the reason |
+Warm-up, before step 1: `bazel build //...`, the `sudo -n` rule for the observer,
+python3 + rich, that `$CPU` exists, and which agent the loop uses (`--agent`, #60,
+when it is built; otherwise the scripted agent).
 
-Each step runs real workloads (`scenarios/run.sh`, `tools/regress.py`); the whole demo takes about a minute.
+| Step | Run | What the final frame shows |
+| ---- | --- | -------------------------- |
+| 1. Clean | market-data/unix, consumer pinned to `$CPU` | `µblame no findings: nothing to fix` |
+| 2. Noisy neighbour | two busy loops (`taskset -c $CPU sh -c 'while :; do :; done'`) on the consumer's CPU | `cpu_contention`: culprit `sh`, `$ taskset …` fix, p99 before → after |
+| 3. CPU quota | consumer in a `systemd-run --user --scope -p CPUQuota=$QUOTA` (default 1 %) | `cpu_quota_throttling`: the cgroup, its quota, the `cpu.max` fix |
+| 4. fsync | io-intensive/unix, no interference | `slow_consumer` naming `fsync` once #55 is on `main`; until then no finding |
+| 5. The loop | `tools/agent_loop.py --cpu $CPU` | the agent's fix, the rerun, FIXED / NOT FIXED |
+
+The steps launch the workloads themselves (producer first, from the variant directory),
+so they don't need stress-ng and they don't write to `results/`. The neighbour is a pair of
+pinned busy loops.
+
+A run that misses its interference is run again, at most 3 times, and the demo says so.
+This happens for the quota: a 100-message burst sometimes fits in one quota period, so
+about 1 run in 3 is not throttled (measured: 1 % gave p99 53 ms, 99 ms, 0.2 ms; 0.5 % gave
+200 ms, 0.14 ms, 200 ms, 0.14 ms, 198 ms).
+
+**Plan B, offline.** Each step's JSON lines are saved in `$OUT/<step>.jsonl` (default
+`~/.cache/ublame-demo`; `1-clean`, `2-neighbour`, `3-quota`, `4-fsync`, and `5-loop` for
+the loop's `fix_verdict` line). `tools/tui.py $OUT/2-neighbour.jsonl --replay` replays
+the frames without root or workloads; `--once` prints the final frame.
+
+Each step is the observer's `--all` output piped through `tee` into `tools/tui.py`.
+That is what `--tui` does, but `--tui` and `-o` are exclusive, and the pipe keeps a copy.
 
 ## Final run: `demo/final-run.sh`
 
@@ -36,5 +56,5 @@ Then commit `results/` with the commit it was built from.
 
 ## Status
 
-- Demo script: done, checked with `--auto` (transcript in `demo/expected-output.txt`).
+- Demo script: TUI-first (DI13, #61), checked with `--auto`. `demo/expected-output.txt` still holds the transcript of the earlier version and is re-recorded once DI13 is on `main`.
 - Final run: script ready; to be run after the freeze (this issue stays open until then).

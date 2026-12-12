@@ -1,21 +1,25 @@
 #!/bin/bash
-# µblame demo (K, #43): the 3-minute story, end to end.
+# µblame demo (K #43, TUI-first DI13 #61): the story, told in the TUI.
 #
 # Usage: demo/demo.sh [--auto]
-#   default  pauses before each step (press Enter), for presenting live
-#   --auto   no pauses; `demo/demo.sh --auto | tee demo/expected-output.txt`
-#            records the plan-B transcript
+#   default  each step runs live in the TUI; it stops on the final frame,
+#            press q to go on to the next step
+#   --auto   no TUI, no pauses: each step prints its final frame
+#            (`demo/demo.sh --auto | tee demo/expected-output.txt` records plan B)
 #
-# Steps
-#   1. the required observer is blind: 0 syscalls at 100 % CPU
-#   2. clean run: latency is mostly queueing
-#   3. noisy neighbour on the consumer's core: wait_cpu, culprit named
-#   4. CPU quota: wait_cpu again, but the culprits don't explain it (throttling)
-#   5. what µblame costs: BPF run time per message
-#   6. findings and fix ranking (D, B), if built
-#   7. CI regression gate (E), if built
-#   8. agent loop (G): apply the finding's fix, rerun, verdict
-# Needs: bazel, stress-ng, python3 + rich, the sudoers rule for the observer.
+# Steps (each one: the observer with every feature, `-d $DUR`, findings at the end)
+#   1. clean run: market-data/unix, no interference -> no findings
+#   2. noisy neighbour: two busy loops pinned to the consumer's CPU -> cpu_contention
+#   3. CPU quota: the consumer's cgroup gets $QUOTA of a CPU -> cpu_quota_throttling
+#   4. io-intensive/unix: the consumer fsyncs every message -> slow_consumer (#55)
+#   5. the loop: an agent applies the finding's fix, µblame reruns and judges
+#
+# Plan B: every step's JSON lines are saved in $OUT/<step>.jsonl;
+# `tools/tui.py $OUT/<step>.jsonl --replay` (or `--once`) replays it offline.
+#
+# Environment: CPU (consumer and neighbour core, default: last CPU), DUR (default 5s),
+# QUOTA (default 1%), OUT (default ~/.cache/ublame-demo).
+# Needs: bazel, python3 + rich, the sudoers rule for the observer (docs/WORKFLOW.md).
 
 set -euo pipefail
 
@@ -24,19 +28,41 @@ auto=false
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-bazel build //... >/dev/null 2>&1
-observer=$root/bazel-bin/observer/observer
-# The observer runs as root through `sudo -n` (never prompts): without a
-# passwordless sudoers rule for it, fail now with a clear message.
-need_sudo_rule() {
-	[ "$(id -u)" -eq 0 ] && return 0
-	sudo -n "$1" --help >/dev/null 2>&1 && return 0
-	echo "error: 'sudo -n $1' is refused (it would ask for a password)." >&2
-	echo "Run as root, or add the sudoers rule from docs/WORKFLOW.md (\"Running the observer\")." >&2
+bin=$root/bazel-bin
+observer=$bin/observer/observer
+cpu=${CPU:-$(($(nproc) - 1))}
+dur=${DUR:-5s}
+quota=${QUOTA:-1%}
+out=${OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/ublame-demo}
+cols=${COLUMNS:-160}
+uid=$(id -u)
+
+ok() { printf '  \033[32m✓\033[0m %s\n' "$1"; }
+die() {
+	printf '  \033[31m✗\033[0m %s\n' "$1" >&2
 	exit 1
 }
-need_sudo_rule "$observer"
-cols=${COLUMNS:-130}
+
+# ---------------------------------------------------------------- warm-up
+printf '\033[1mwarm-up\033[0m\n'
+bazel build //... >/dev/null 2>&1 || die "bazel build //... failed"
+ok "bazel build //..."
+# The observer runs as root through `sudo -n` (never prompts).
+if [ "$uid" -ne 0 ] && ! sudo -n "$observer" --help >/dev/null 2>&1; then
+	die "'sudo -n $observer' is refused: add the sudoers rule from docs/WORKFLOW.md (\"Running the observer\")"
+fi
+ok "sudo -n observer"
+python3 -c 'import rich' 2>/dev/null || die "python3 rich is missing (pip install rich)"
+ok "python3 + rich"
+[ -d "/sys/devices/system/cpu/cpu$cpu" ] || die "CPU $cpu does not exist (set CPU=)"
+ok "CPU $cpu for the consumer and the neighbour"
+if tools/agent_loop.py --help 2>/dev/null | grep -q -- '--agent'; then
+	ok "agent loop: --agent available (#60)"
+else
+	ok "agent loop: the scripted agent (--agent not built)"
+fi
+mkdir -p "$out"
+ok "JSON of every step saved in $out"
 
 step() {
 	printf '\n\033[1;44m %s \033[0m\n' "$1"
@@ -47,97 +73,104 @@ step() {
 	fi
 }
 
-frame() { # final TUI frame of a result file
-	COLUMNS=$cols python3 tools/tui.py "$1" --once
+pids=()
+cleanup() {
+	[ ${#pids[@]} -eq 0 ] || kill "${pids[@]}" 2>/dev/null || true
+	pids=()
+	wait 2>/dev/null || true
+}
+trap cleanup EXIT
+
+# run1 NAME WORKLOAD [WRAPPER...]: producer first, then the consumer under
+# µblame (every feature, -d $dur) from the workload's directory. Live: the TUI,
+# until q. --auto: the final frame. Either way the JSON goes to $out/NAME.jsonl.
+run1() {
+	local name=$1 workload=$2 prefix
+	shift 2
+	case $workload in
+	market-data) prefix=md ;;
+	io-intensive) prefix=io ;;
+	esac
+	local file=$out/$name.jsonl producer
+	(
+		cd "$root/$workload/unix-sock"
+		"$bin/$workload/$prefix-unix-producer" >/dev/null 2>&1 &
+		producer=$!
+		sleep 0.5
+		# --all piped into tools/tui.py is what --tui does; the pipe lets tee
+		# keep a copy (--tui and -o are exclusive).
+		# shellcheck disable=SC2024 # the output files belong to the user
+		if $auto; then
+			sudo -n "$observer" --all -d "$dur" -q -- "$@" \
+				"$bin/$workload/$prefix-unix-consumer" >"$file" 2>"$out/$name.err" || true
+		else
+			sudo -n "$observer" --all -d "$dur" -q -- "$@" \
+				"$bin/$workload/$prefix-unix-consumer" 2>"$out/$name.err" |
+				tee "$file" | python3 "$root/tools/tui.py" || true
+		fi
+		kill "$producer" 2>/dev/null || true
+		wait 2>/dev/null || true
+	)
+	if $auto; then
+		COLUMNS=$cols python3 tools/tui.py "$file" --once
+	fi
 }
 
-has_flag() { # is a µblame feature built (no "not built yet" note)?
-	local out
-	out=$("$observer" "$1" -p 1 -d 1ms 2>&1 || true)
-	! grep -q "not built yet" <<<"$out"
+# observe NAME WORKLOAD EXPECT [WRAPPER...]: run1, again (3 tries at most) while
+# the finding EXPECT is missing. A 100-message burst sometimes fits in one quota
+# period, so a run can go unthrottled; the demo says so instead of hiding it.
+observe() {
+	local name=$1 workload=$2 expect=$3 try
+	shift 3
+	for try in 1 2 3; do
+		run1 "$name" "$workload" "$@"
+		if [ "$expect" = - ] || grep -q "\"finding\":\"$expect\"" "$out/$name.jsonl"; then
+			break
+		fi
+		printf '  no %s finding in run %d (the interference missed this run): again\n' "$expect" "$try"
+	done
+	printf '  saved: %s (findings: %s)\n' "$out/$name.jsonl" \
+		"$(grep -o '"finding":"[a-z_]*"' "$out/$name.jsonl" | cut -d'"' -f4 | paste -sd, - | grep . || echo none)"
 }
 
-step "1. The required observer is blind" \
-	"cpu-intensive/shm: the consumer runs at 100 % CPU for over a minute..." \
-	"...and the syscall observer the assignment asks for sees almost nothing:"
-python3 - <<'EOF'
-import json
-s = [json.loads(l) for l in open("results/cpu-intensive-shm-consumer.json")]
-total = sum(x["syscall_count"] for x in s)
-print(f"  {len(s)} Samples (seconds), {total} syscalls in total")
-print("  Data moves through shared memory: no syscall, no kernel crossing.")
-print("  A histogram of syscalls cannot say why this process is slow.")
-EOF
+# systemd-run --user needs the session bus; sudo resets the environment.
+user_scope=(env "XDG_RUNTIME_DIR=/run/user/$uid"
+	"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus"
+	systemd-run --user --scope -q)
 
-step "2. Clean run: market-data/unix, 100 messages" \
-	"µblame reads each message's timestamp from the packet in the kernel" \
-	"and splits its latency: queued / waiting for a CPU / kernel delivery."
-scenarios/run.sh baseline >/dev/null 2>&1
-frame results/scenarios/baseline-market-data-unix.json
+step "1. Clean run: market-data/unix, consumer on CPU $cpu, nothing else there" \
+	"µblame reads each message's timestamp from the packet in the kernel and splits" \
+	"its latency: queued / waiting for a CPU / kernel delivery. Findings come at the end."
+observe 1-clean market-data - taskset -c "$cpu"
 
-step "3. Noisy neighbour: stress-ng on the consumer's core" \
-	"Same workload. Latency goes up ~20x. Why?"
-scenarios/run.sh neighbour >/dev/null 2>&1
-frame results/scenarios/neighbour-market-data-unix.json
+step "2. Noisy neighbour: two busy loops on the consumer's CPU $cpu" \
+	"Same workload. Latency goes up. Who took the CPU, and what is the fix?"
+for _ in 1 2; do
+	taskset -c "$cpu" sh -c 'while :; do :; done' &
+	pids+=("$!")
+done
+sleep 0.5
+observe 2-neighbour market-data cpu_contention taskset -c "$cpu"
+cleanup
 
-step "4. CPU quota: the consumer's cgroup gets 1 % of a CPU" \
-	"Latency goes up again, again as 'waiting for a CPU'..." \
-	"...but the tasks that ran meanwhile explain only a fraction of the wait:" \
-	"the CPU was free; the consumer was throttled by its own quota."
-scenarios/run.sh quota >/dev/null 2>&1
-frame results/scenarios/quota-market-data-unix.json
+step "3. CPU quota: the consumer's cgroup gets $quota of one CPU" \
+	"Waiting for a CPU again, but no other task holds it: its own quota throttles it."
+observe 3-quota market-data cpu_quota_throttling "${user_scope[@]}" -p "CPUQuota=$quota"
 
-step "5. What µblame costs" \
-	"Every Sample says how long the observer's own BPF programs ran."
-(
-	cd market-data/unix-sock
-	"$root/bazel-bin/market-data/md-unix-producer" >/dev/null &
-	sleep 0.5
-	sudo -n "$observer" --culprit --cost -q -- \
-		"$root/bazel-bin/market-data/md-unix-consumer" 2>/dev/null |
-		python3 "$root/demo/cost_line.py"
-	wait
-)
+step "4. io-intensive/unix: the consumer fsyncs every message" \
+	"Nothing steals the CPU: messages queue behind a slow syscall on the message path."
+observe 4-fsync io-intensive - # slow_consumer (#55): deterministic, no retry
 
-if has_flag --diagnose || has_flag --rank; then
-	step "6. Findings and fix ranking" \
-		"Structured, for people, CI and agents: what to fix first and what it buys."
-	FLAGS="--all" scenarios/run.sh neighbour >/dev/null 2>&1
-	python3 - <<'EOF'
-import json
-def us(x):
-    return f"{x / 1e3:.2f} ms" if x >= 1e3 else f"{x:.0f} µs"
-
-for l in open("results/scenarios/neighbour-market-data-unix.json"):
-    d = json.loads(l)
-    ev = d.get("event")
-    if ev == "fix_ranking":
-        print(f"  fix ranking ({d.get('confidence')}), p99 now {us(d['p99_us'])}:")
-        for i, f in enumerate(d.get("fixes", []), 1):
-            print(f"   {i}. {f['fix']:<55} p99 -> {us(f['p99_after_us'])}  (-{f['gain_pct']:.0f} %)")
-    elif ev not in (None, "message"):
-        print(" ", json.dumps(d)[:200])
-EOF
-else
-	step "6. Findings and fix ranking (D, B): not built yet, skipped"
+step "5. The loop: an agent applies the fix, µblame checks it" \
+	"The agent only gets the finding line and may only run allowlisted fixes." \
+	"µblame reruns the same workload and judges: did p99 drop as estimated?"
+loop=(tools/agent_loop.py --cpu "$cpu")
+if tools/agent_loop.py --help 2>/dev/null | grep -q -- '--tui' && ! $auto; then
+	loop+=(--tui)
 fi
+"${loop[@]}" | tee "$out/5-loop.txt" || true
+grep '"event": *"fix_verdict"' "$out/5-loop.txt" >"$out/5-loop.jsonl" || true
+printf '  saved: %s\n' "$out/5-loop.jsonl"
 
-if [ -x tools/regress.py ] && [ -f tools/regress-baseline.json ]; then
-	step "7. CI regression gate on counts (E)" \
-		"Baseline: net-sock-iovec (one readv per 64 messages)." \
-		"'New version': net-sock (one recv per message). Same app, same data." \
-		"Counts per message are stable on noisy CI machines; timings are not."
-	tools/regress.py check --target io-net --name net-consumer ||
-		echo "  -> the gate fails, and says why (exit $?)"
-else
-	step "7. CI regression gate (E): not built yet, skipped"
-fi
-
-if [ -x tools/agent_loop.py ]; then
-	step "8. The loop: an agent applies the fix, µblame checks it" \
-		"The agent only gets the finding line and may only run allowlisted fixes." \
-		"µblame reruns the same workload and judges: did p99 drop as estimated?"
-	tools/agent_loop.py || true
-fi
-
+printf '\n  replay offline: tools/tui.py %s/<step>.jsonl --replay\n' "$out"
 printf '\n\033[1;42m µblame: why each message was slow, what to fix first, at a cost it measures itself. \033[0m\n'

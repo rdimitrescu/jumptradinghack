@@ -600,8 +600,9 @@ def diagnosis_panel(s):
         cross = []  # second, independent measurements (#56, #58)
         sched = ev.get("sched") or {}
         if sched:
+            short = {"cpu_percent": "cpu %", "voluntary": "vol", "involuntary": "invol", "migrations": "migr"}
             cross.append("sched " + " ".join(
-                f"{k.replace('_', ' ')} {v:g}" if isinstance(v, (int, float)) else f"{k} {v}"
+                f"{short.get(k, k.replace('_', ' '))} {v:g}" if isinstance(v, (int, float)) else f"{k} {v}"
                 for k, v in sched.items()))
         obs = ev.get("observer") or {}
         if obs:
