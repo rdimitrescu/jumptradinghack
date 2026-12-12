@@ -150,6 +150,9 @@ static void account(const struct msg_event *e)
 		struct diag_msg d = {
 			.latency_us = e->latency_ns / 1000.0,
 			.wait_cpu_us = e->wait_cpu_ns / 1000.0,
+			.queued_us = e->queued_ns / 1000.0,
+			.kernel_us = e->kernel_ns / 1000.0,
+			.truncated = e->truncated != 0,
 			.culprits_ran_us = e->culprit_total_ns / 1000.0,
 			.culprit_ran_us = e->culprit.ran_ns / 1000.0,
 			.culprit_pid = (pid_t)e->culprit.pid,

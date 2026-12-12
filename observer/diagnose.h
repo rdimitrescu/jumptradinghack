@@ -22,6 +22,9 @@
 struct diag_msg {
 	double latency_us;
 	double wait_cpu_us;
+	double queued_us; /* A2: in the socket while the consumer was busy */
+	double kernel_us; /* A2: delivery, wakeup and syscall path */
+	int truncated;	  /* A2: wait_cpu_us is a lower bound */
 	double culprits_ran_us; /* all tasks seen on the CPU during the wait */
 	double culprit_ran_us;	/* the top one; 0 = no culprit */
 	pid_t culprit_pid;	/* tgid of the top culprit */

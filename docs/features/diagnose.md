@@ -83,6 +83,28 @@ mislead. The coverage tells the two causes apart. The cgroup is read at the firs
 message, not at attach, because in launch mode `systemd-run` moves the target into
 its scope only after exec.
 
+## What D receives per message (DI3, #51)
+
+`blame.c` hands D one `struct diag_msg` per message (`observer/diagnose.h`).
+Besides `latency_us`, `wait_cpu_us` and A3's culprit, it carries the rest of
+A2's breakdown: `queued_us`, `kernel_us`, and `truncated` (1 when A2 marked
+`wait_cpu` as a lower bound, `wait_cpu_lower_bound` on the event line). No rule
+reads them yet; they are there for the breakdown evidence (#52) and the
+slow-consumer finding (#55). Findings did not change: `diagnose_test` checks
+that the noisy-neighbour case prints the same bytes with the breakdown filled,
+and a re-run of the three market-data scenarios with `--diagnose` (scratch
+output, concurrent with other runs on the machine) gave the recorded verdicts
+with the same keys:
+
+| Run | Finding | Numbers |
+| --- | ------- | ------- |
+| baseline | none | avg `wait_cpu` 0.011 µs, p99 43.6 µs |
+| neighbour (two `sh` busy loops on CPU 17; `stress-ng` is not installed) | `cpu_contention`, `sh` | 100 % attributed, p99 2,492 µs → 187 µs |
+| quota 1 % | `cpu_quota_throttling` | 99 / 100 affected, `wait_cpu` 99.9 % of latency, 5.2 % attributed |
+
+The 1 % quota throttled the consumer in 2 of 5 runs. In the others it was not
+throttled (avg `wait_cpu` 0-1 µs), and D rightly printed no finding.
+
 ## How it was checked
 
 Dev machine (20 CPUs, kernel 7.0.0-1007-vmware, VMware), `sudo -n`,

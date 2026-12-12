@@ -63,6 +63,32 @@ int main(void)
 	CHECK(strstr(out, "\"before\":940.000,\"after\":null"));
 	CHECK(strstr(out, "\"confidence\":\"estimate\"}\n"));
 
+	/* DI3: the A2 breakdown is carried, but changes no finding (yet). */
+	{
+		static char before[sizeof(out)];
+		struct diag_msg m = {
+			.latency_us = 940,
+			.wait_cpu_us = 855,
+			.queued_us = 50,
+			.kernel_us = 35,
+			.truncated = 1,
+			.culprits_ran_us = 855,
+			.culprit_ran_us = 855,
+			.culprit_pid = 5121,
+			.culprit_cpu = 3,
+			.culprit_comm = "sh",
+		};
+		int i;
+
+		strcpy(before, out);
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice", "max 100000", "0-7");
+		for (i = 0; i < 100; i++)
+			diagnose_add(&m);
+		CHECK(finish() == 1);
+		CHECK(strcmp(out, before) == 0);
+	}
+
 	/* Waits mostly unattributed and a cpu.max quota -> throttling. */
 	diagnose_start(4242);
 	diagnose_set_system("/user.slice/run-1.scope", "1000 100000", "0-7");
