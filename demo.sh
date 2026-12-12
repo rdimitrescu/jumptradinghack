@@ -2,7 +2,8 @@
 # µblame in one command (about 1 minute):
 #   1. the agent loop, live: noisy neighbour on the consumer's core -> µblame finds it ->
 #      the agent applies the fix -> µblame reruns and verifies it (~5 s)
-#   2. the TUI on the recorded noisy-neighbour run (press q to quit)
+#   2. the TUI replaying the recorded noisy-neighbour run, slowed down (press q to quit)
+#   SPEED=0.0005 ./demo.sh   slower replay
 #   ./demo.sh --tui-only   skips step 1 (no root, no stress-ng needed)
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -20,6 +21,8 @@ if [ "${1:-}" != --tui-only ]; then
 	echo "== 1. the agent loop: find, fix, verify"
 	tools/agent_loop.py || true
 	echo
-	read -r -p "== 2. press Enter for the TUI on the recorded run (q quits it) " _
+	printf "== 2. press Enter for the TUI replaying the noisy-neighbour run (q quits it) "
+	read -r _ </dev/tty || true
 fi
-exec python3 tools/tui.py "$rec"
+# The run lasted a few ms; replay it 1000x slower so the latency lines build up live.
+exec python3 tools/tui.py "$rec" --replay --speed "${SPEED:-0.001}"
