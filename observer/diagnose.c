@@ -50,6 +50,8 @@ void diagnose_start(pid_t target_pid)
 	n_dropped = 0;
 	sys_read = false;
 	cg_path[0] = cg_cpu_max[0] = online[0] = 0;
+	diagnose_set_sched_totals(NULL); /* DI6 (#54) */
+	diagnose_set_syscall_totals(NULL, 0);
 }
 
 static bool read_line(const char *path, char *buf, size_t len)
@@ -452,4 +454,44 @@ int diagnose_finish(FILE *out)
 		found = find_quota(out, &t);
 	fflush(out);
 	return found;
+}
+
+/* DI6 (#54): run totals from --sched and --per-syscall, stored for D. */
+static struct diag_sched_totals sched_tot;
+static bool have_sched_tot;
+static struct diag_syscall_totals *sys_tot;
+static size_t n_sys_tot;
+
+void diagnose_set_sched_totals(const struct diag_sched_totals *t)
+{
+	have_sched_tot = t != NULL;
+	if (t)
+		sched_tot = *t;
+}
+
+int diagnose_set_syscall_totals(const struct diag_syscall_totals *t, size_t n)
+{
+	struct diag_syscall_totals *copy = NULL;
+
+	if (n) {
+		copy = malloc(n * sizeof(*copy));
+		if (!copy)
+			return -1;
+		memcpy(copy, t, n * sizeof(*copy));
+	}
+	free(sys_tot);
+	sys_tot = copy;
+	n_sys_tot = n;
+	return 0;
+}
+
+const struct diag_sched_totals *diagnose_sched_totals(void)
+{
+	return have_sched_tot ? &sched_tot : NULL;
+}
+
+const struct diag_syscall_totals *diagnose_syscall_totals(size_t *n)
+{
+	*n = n_sys_tot;
+	return sys_tot;
 }

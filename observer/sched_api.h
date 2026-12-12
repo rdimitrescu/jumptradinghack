@@ -17,6 +17,20 @@ int sched_open(pid_t pid);
  *   "involuntary_switches", "cpu_migrations" (this Interval).
  */
 void sched_print_keys(void);
+/*
+ * DI6 (#54): run totals for D, since attach up to the last Sample (the
+ * cumulative values sched_print_keys() printed last), so they equal the sum
+ * of the Interval keys. All 0 before the first Sample.
+ */
+struct sched_totals {
+	unsigned long long cpu_ns;  /* the last "cpu_time_ms" */
+	unsigned long long wall_ns; /* attach to the last Sample */
+	unsigned long long voluntary;
+	unsigned long long involuntary;
+	unsigned long long migrations;
+};
+/* Fill `t`. 0 on success, -1 if --sched is not loaded. */
+int sched_run_totals(struct sched_totals *t);
 struct bpf_object *sched_object(void); /* NULL if not loaded (for --cost) */
 void sched_close(void);
 

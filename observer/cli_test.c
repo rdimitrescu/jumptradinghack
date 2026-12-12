@@ -39,6 +39,7 @@ static void test_features_imply(void)
 	char **a = ARGV("--culprit", "-p", "7");
 	char **b = ARGV("--all", "-p", "7");
 	char **c = ARGV("--cost", "-p", "7");
+	char **d = ARGV("--diagnose", "-p", "7");
 
 	CHECK(parse(ARGC(ARGV("--culprit", "-p", "7")), a, &o) == CLI_OK);
 	CHECK(o.culprit && o.breakdown && o.latency && !o.cost);
@@ -49,6 +50,11 @@ static void test_features_imply(void)
 
 	CHECK(parse(ARGC(ARGV("--cost", "-p", "7")), c, &o) == CLI_OK);
 	CHECK(o.cost && !o.latency && !o.sched);
+
+	/* DI6 (#54): D reads the --sched and --per-syscall run totals */
+	CHECK(parse(ARGC(ARGV("--diagnose", "-p", "7")), d, &o) == CLI_OK);
+	CHECK(o.diagnose && o.rank && o.culprit && o.sched && o.per_syscall &&
+	      !o.cost);
 }
 
 static void test_sched(void)

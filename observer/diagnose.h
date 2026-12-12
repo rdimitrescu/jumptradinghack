@@ -70,4 +70,35 @@ int diagnose_finish(FILE *out);
  * prints the fix_ranking line before the findings). Otherwise "after":null.
  */
 
+/*
+ * DI6 (#54): run totals of --sched (I05/I06) and --per-syscall (I01), since
+ * attach up to the last Sample. main.c sets them before diagnose_finish();
+ * D only stores them for now (evidence for DI7 #55, DI8 #56).
+ */
+#define DIAG_HIST_BUCKETS 5 /* the required histogram's buckets */
+
+struct diag_sched_totals {
+	double cpu_time_ms;
+	double wall_ms;
+	unsigned long long voluntary;
+	unsigned long long involuntary;
+	unsigned long long migrations;
+};
+
+struct diag_syscall_totals {
+	const char *name; /* static string, e.g. "recvfrom"; NULL = unknown */
+	unsigned int nr;
+	unsigned long long count;
+	unsigned long long errors;
+	unsigned long long hist[DIAG_HIST_BUCKETS];
+};
+
+/* Store a copy; NULL clears. diagnose_start() clears both. */
+void diagnose_set_sched_totals(const struct diag_sched_totals *t);
+/* Store a copy of `n` entries; n = 0 clears. Returns 0, -1 if out of memory. */
+int diagnose_set_syscall_totals(const struct diag_syscall_totals *t, size_t n);
+/* What was stored: NULL / 0 if nothing was set. */
+const struct diag_sched_totals *diagnose_sched_totals(void);
+const struct diag_syscall_totals *diagnose_syscall_totals(size_t *n);
+
 #endif /* OBSERVER_DIAGNOSE_H */

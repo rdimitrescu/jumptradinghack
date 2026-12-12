@@ -17,7 +17,9 @@ The same JSON line format serves people, CI and agents (G):
  "confidence":"estimate"}
 ```
 
-Turned on with **`--diagnose`**, which implies `--culprit` (A3) and `--rank` (B).
+Turned on with **`--diagnose`**, which implies `--culprit` (A3), `--rank` (B),
+`--sched` (I05/I06) and `--per-syscall` (I01), so its Samples also carry those
+keys (DI6, #54).
 Findings are printed once, **at the end of the run** (Target exit, `-d`, or
 Ctrl-C), after the last Sample and after B's `fix_ranking` line. A run with
 nothing to report prints no finding line. Without `--diagnose` nothing changes:
@@ -144,6 +146,34 @@ The quota run, with the wrapper by hand (output to a scratch file, not `results/
 In the same run, B's `fix_ranking` ranked "isolate CPU 0 from orca-ide" first
 with a 0.7 % gain. Removing a task cannot help here, and D says so: the wait
 comes from the quota.
+
+### Run totals for D (DI6, #54)
+
+`--sched` and `--per-syscall` print per-Interval deltas only. For D they also
+keep **run totals**: `sched_run_totals()` (`sched_api.h`: CPU time, wall time,
+voluntary and involuntary switches, migrations) and `persys_run_totals()`
+(`persys_api.h`: count, errors and the 5-bucket histogram per syscall). Both
+count from attach up to the **last Sample**, so they equal the sum of the
+Interval keys (a Ctrl-C between Samples does not add a partial Interval).
+`main.c` hands them to D with `diagnose_set_sched_totals()` and
+`diagnose_set_syscall_totals()` just before `diagnose_finish()`. D only stores
+them for now: no new finding and no output change. DI7 (#55) and DI8 (#56)
+will use them as evidence.
+
+Checked with a temporary stderr dump of the stored totals (removed before the
+commit) against the Samples of the same run. Producer and consumer were pinned
+to CPU 15, and other agents' workloads were running on the machine at the same time:
+
+| Run | Samples | `--sched` totals vs sum of Intervals | `--per-syscall` totals vs sum of Intervals |
+| --- | ------- | ------------------------------------ | ------------------------------------------ |
+| market-data/unix, `-i 1ms` | 3 | cpu 1.9 ms = last `cpu_time_ms`; voluntary 9, involuntary 2, migrations 1: equal | recvfrom 101 (hist `[98,2,1,0,0]`) and every other printed syscall: equal |
+| io-intensive/unix, `-i 1s` | 16 | cpu 402.1 ms, wall 15206.5 ms; voluntary 20168, involuntary 15, migrations 1: equal | write 10066, fsync 10001 (hist `[0,0,1297,8700,4]`), recvfrom 10001: equal |
+
+Each Interval prints only the top 10 syscalls (plus any with errors). So a
+startup syscall that missed the top 10 in the first Interval is in the totals
+but never printed. Summed over every syscall, the totals' counts still equal the
+sum of the required `syscall_count` key: 180 = 180 (market-data) and 30148 =
+30148 (io-intensive).
 
 ## What it shows
 

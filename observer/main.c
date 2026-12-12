@@ -247,6 +247,41 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 		stopping = 1;
 }
 
+/*
+ * DI6 (#54): hand D the run totals of --sched and --per-syscall (since
+ * attach up to the last Sample) before diagnose_finish(). Storage only.
+ */
+_Static_assert(DIAG_HIST_BUCKETS == PERSYS_HIST_BUCKETS,
+	       "D and I01 share the histogram edges");
+
+static void give_d_run_totals(void)
+{
+	static struct persys_total pt[PERSYS_MAX_NR];
+	static struct diag_syscall_totals dt[PERSYS_MAX_NR];
+	struct diag_sched_totals ds;
+	struct sched_totals st;
+	int i, n;
+
+	if (opts.sched && !sched_run_totals(&st)) {
+		ds.cpu_time_ms = st.cpu_ns / 1e6;
+		ds.wall_ms = st.wall_ns / 1e6;
+		ds.voluntary = st.voluntary;
+		ds.involuntary = st.involuntary;
+		ds.migrations = st.migrations;
+		diagnose_set_sched_totals(&ds);
+	}
+	n = opts.per_syscall ? persys_run_totals(pt, PERSYS_MAX_NR) : -1;
+	for (i = 0; i < n; i++) {
+		dt[i].name = pt[i].name;
+		dt[i].nr = pt[i].nr;
+		dt[i].count = pt[i].stats.count;
+		dt[i].errors = pt[i].stats.errors;
+		memcpy(dt[i].hist, pt[i].stats.hist, sizeof(dt[i].hist));
+	}
+	if (n > 0 && diagnose_set_syscall_totals(dt, (size_t)n))
+		fprintf(stderr, "--diagnose: no memory for syscall totals\n");
+}
+
 static long long now_ms(void)
 {
 	struct timespec ts;
@@ -462,8 +497,10 @@ int main(int argc, char **argv)
 	}
 	if (blame_on)
 		blame_print_rank(); /* B (#10): end of run, after the last Sample */
-	if (blame_on && opts.diagnose)
+	if (blame_on && opts.diagnose) {
+		give_d_run_totals();	 /* DI6 (#54) */
 		diagnose_finish(stdout); /* D (#12): after B's ranking */
+	}
 	ret = 0;
 
 out:

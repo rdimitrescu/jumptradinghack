@@ -209,6 +209,8 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 			/* D classifies A3's culprits; B fills "after" */
 			o->diagnose = o->rank = o->culprit = true;
 			o->latency = o->breakdown = true;
+			/* DI6 (#54): run totals as D's evidence */
+			o->sched = o->per_syscall = true;
 			break;
 		case OPT_RANK:
 			/* B ranks A3's culprits */

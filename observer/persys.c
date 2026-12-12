@@ -122,6 +122,27 @@ void persys_print_keys(void)
 	printf("}");
 }
 
+int persys_run_totals(struct persys_total *out, int max)
+{
+	__u32 nr;
+	int n = 0;
+
+	if (!skel)
+		return -1;
+	for (nr = 0; nr < PERSYS_MAX_NR && n < max; nr++) {
+		if (!prev[nr].count && !prev[nr].errors)
+			continue;
+		out[n].nr = nr;
+		out[n].name =
+			nr < sizeof(syscall_names) / sizeof(syscall_names[0])
+				? syscall_names[nr]
+				: NULL;
+		out[n].stats = prev[nr];
+		n++;
+	}
+	return n;
+}
+
 struct bpf_object *persys_object(void)
 {
 	return skel ? skel->obj : NULL;

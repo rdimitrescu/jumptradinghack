@@ -21,6 +21,7 @@ static struct sched_stats *percpu;
 static int ncpus;
 static struct sched_stats prev;
 static unsigned long long prev_cpu_ns, prev_wall_ns;
+static unsigned long long attach_ns; /* DI6: start of the run totals */
 
 /* Same clock as bpf_ktime_get_ns(). */
 static unsigned long long mono_ns(void)
@@ -54,7 +55,7 @@ int sched_open(pid_t pid)
 		sched_close();
 		return err;
 	}
-	prev_wall_ns = mono_ns();
+	prev_wall_ns = attach_ns = mono_ns();
 	return 0;
 }
 
@@ -118,6 +119,18 @@ void sched_print_keys(void)
 	prev = tot;
 	prev_cpu_ns = cpu_ns;
 	prev_wall_ns = now;
+}
+
+int sched_run_totals(struct sched_totals *t)
+{
+	if (!skel)
+		return -1;
+	t->cpu_ns = prev_cpu_ns;
+	t->wall_ns = prev_wall_ns - attach_ns;
+	t->voluntary = prev.voluntary;
+	t->involuntary = prev.involuntary;
+	t->migrations = prev.migrations;
+	return 0;
 }
 
 struct bpf_object *sched_object(void)
