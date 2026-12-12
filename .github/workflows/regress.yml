@@ -29,10 +29,10 @@ jobs:
           fi
           PATH="$PATH:/usr/sbin:/usr/local/sbin" bpftool version
 
-      - name: Gate: net-consumer (net-sock-iovec) vs baseline must PASS
+      - name: "Gate: net-consumer (net-sock-iovec) vs baseline must PASS"
         run: tools/regress.py check --target net-iovec --name net-consumer --runs 3
 
-      - name: Demo: net-sock as a new version of net-consumer must FAIL (exit 1)
+      - name: "Demo: net-sock as a new version of net-consumer must FAIL (exit 1)"
         # Exit 1 = regression detected, as intended; 0 or 2 (run error) fail the job.
         run: |
           rc=0
