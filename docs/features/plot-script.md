@@ -57,7 +57,9 @@ hold the same file names.
   Samples with only `breakdown_avg_us`. It also included an unknown event type and
   a truncated last line. All produced the expected PNGs. The fixture was not
   committed, and no plot from it is shown here. To get real latency plots, run
-  the observer (e.g. `./run.sh market-data unix consumer`) and then the script.
+  the observer with A1/A2 switched on (they are opt-in since #47, see
+  [cli.md](cli.md)), e.g. `sudo -n observer --breakdown -- md-unix-consumer > run.json`
+  with the producer running, then `tools/plot.py run.json`.
 
 ## Example output (real data from `results/`)
 
