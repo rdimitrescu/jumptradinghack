@@ -1,1 +1,4 @@
 bazel-*
+
+# Workload output, rewritten on every run
+io-intensive/*/updates.log
