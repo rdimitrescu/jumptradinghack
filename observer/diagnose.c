@@ -1,0 +1,452 @@
+/*
+ * D (#12): structured findings. See diagnose.h and docs/features/diagnose.md.
+ *
+ * Rules (calibrated on results/scenarios/, F #14):
+ *   1. Only a run where the consumer really waited for a CPU is diagnosed:
+ *      at least DIAG_MIN_MESSAGES messages, avg wait_cpu >= DIAG_MIN_AVG_WAIT_US
+ *      and wait_cpu >= DIAG_MIN_WAIT_SHARE of the total latency.
+ *   2. Coverage = sum(culprits_ran_us) / sum(wait_cpu_us) (A3's
+ *      culprit_attributed_pct over the run). >= DIAG_MIN_COVERAGE: the CPU was
+ *      busy with other tasks -> one cpu_contention finding per culprit pid
+ *      that held >= DIAG_MIN_CULPRIT_SHARE of the wait (top DIAG_MAX_FINDINGS).
+ *      Recorded: neighbour 1.00, quota 0.24.
+ *   3. Under it, the CPU was mostly free while the consumer was runnable: if
+ *      its cgroup (or an ancestor) has a cpu.max quota -> cpu_quota_throttling.
+ *      With no quota either, nothing is reported (stderr note only).
+ */
+#include "diagnose.h"
+#include "rank.h"
+
+#include <math.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define DIAG_MIN_MESSAGES 5
+#define DIAG_MIN_AVG_WAIT_US 20.0
+#define DIAG_MIN_WAIT_SHARE 0.2
+#define DIAG_MIN_COVERAGE 0.5
+#define DIAG_MIN_CULPRIT_SHARE 0.2
+#define DIAG_MAX_FINDINGS 3
+#define DIAG_MAX_MSGS 4000000 /* ~200 MB; later messages are not kept */
+#define DIAG_MAX_CULPRITS 256
+#define DIAG_MAX_CPUS 4096
+
+static pid_t target;
+static struct diag_msg *msgs;
+static size_t n_msgs, cap_msgs;
+static unsigned long long n_dropped;
+
+static bool sys_read;		      /* cgroup and CPU list read */
+static char cg_path[512];	      /* the cgroup that holds the quota */
+static char cg_cpu_max[64];	      /* its cpu.max, "" = no quota found */
+static char online[256] = "";	      /* /sys/devices/system/cpu/online */
+
+void diagnose_start(pid_t target_pid)
+{
+	target = target_pid;
+	n_msgs = 0;
+	n_dropped = 0;
+	sys_read = false;
+	cg_path[0] = cg_cpu_max[0] = online[0] = 0;
+}
+
+static bool read_line(const char *path, char *buf, size_t len)
+{
+	FILE *f = fopen(path, "r");
+	bool ok;
+
+	if (!f)
+		return false;
+	ok = fgets(buf, (int)len, f) != NULL;
+	fclose(f);
+	if (ok)
+		buf[strcspn(buf, "\n")] = 0;
+	return ok;
+}
+
+/*
+ * The target's cgroup v2 path, then the nearest cgroup up the tree whose
+ * cpu.max is not "max ..." (a CFS bandwidth quota). Read at the first
+ * message, not at start: in launch mode a wrapper such as systemd-run
+ * moves the target into its scope only after exec.
+ */
+static void read_system(void)
+{
+	char path[640], buf[sizeof(cg_path)], line[sizeof(cg_path) + 8];
+	char *slash;
+	FILE *f;
+
+	sys_read = true;
+	if (!online[0])
+		read_line("/sys/devices/system/cpu/online", online,
+			  sizeof(online));
+	if (cg_path[0])
+		return; /* set by diagnose_set_system() */
+
+	snprintf(path, sizeof(path), "/proc/%d/cgroup", target);
+	f = fopen(path, "r");
+	if (!f)
+		return;
+	buf[0] = 0;
+	while (fgets(line, sizeof(line), f))
+		if (!strncmp(line, "0::", 3)) {
+			line[strcspn(line, "\n")] = 0;
+			snprintf(buf, sizeof(buf), "%s", line + 3);
+			break;
+		}
+	fclose(f);
+	if (!buf[0])
+		return;
+
+	for (;;) {
+		char max[sizeof(cg_cpu_max)];
+
+		snprintf(path, sizeof(path), "/sys/fs/cgroup%s/cpu.max",
+			 strcmp(buf, "/") ? buf : "");
+		if (read_line(path, max, sizeof(max)) && strncmp(max, "max", 3)) {
+			snprintf(cg_path, sizeof(cg_path), "%s", buf);
+			snprintf(cg_cpu_max, sizeof(cg_cpu_max), "%s", max);
+			return;
+		}
+		slash = strrchr(buf, '/');
+		if (!slash || slash == buf)
+			return;
+		*slash = 0;
+	}
+}
+
+void diagnose_set_system(const char *cgroup, const char *cpu_max,
+			 const char *online_cpus)
+{
+	if (cgroup)
+		snprintf(cg_path, sizeof(cg_path), "%s", cgroup);
+	if (cpu_max)
+		snprintf(cg_cpu_max, sizeof(cg_cpu_max), "%s",
+			 strncmp(cpu_max, "max", 3) ? cpu_max : "");
+	if (online_cpus)
+		snprintf(online, sizeof(online), "%s", online_cpus);
+}
+
+void diagnose_add(const struct diag_msg *m)
+{
+	if (!sys_read)
+		read_system();
+	if (n_msgs == cap_msgs) {
+		size_t cap = cap_msgs ? cap_msgs * 2 : 4096;
+		struct diag_msg *n;
+
+		if (cap > DIAG_MAX_MSGS ||
+		    !(n = realloc(msgs, cap * sizeof(*msgs)))) {
+			n_dropped++;
+			return;
+		}
+		msgs = n;
+		cap_msgs = cap;
+	}
+	msgs[n_msgs++] = *m;
+}
+
+static int cmp_double(const void *a, const void *b)
+{
+	double x = *(const double *)a, y = *(const double *)b;
+
+	return x < y ? -1 : x > y;
+}
+
+/* Same rank as the Sample's message_latency_us.p99 (blame.c). */
+static double p99_us(void)
+{
+	double *v, p;
+	size_t i;
+
+	if (!n_msgs || !(v = malloc(n_msgs * sizeof(*v))))
+		return 0;
+	for (i = 0; i < n_msgs; i++)
+		v[i] = msgs[i].latency_us;
+	qsort(v, n_msgs, sizeof(*v), cmp_double);
+	p = v[(size_t)(0.99 * (n_msgs - 1) + 0.5)];
+	free(v);
+	return p;
+}
+
+/* Online CPUs minus `cpu`, as a taskset list ("0-2,4-19"); false if none. */
+static bool other_cpus(int cpu, char *out, size_t len)
+{
+	static unsigned char on[DIAG_MAX_CPUS];
+	const char *s = online;
+	size_t used = 0;
+	bool any = false;
+	int a, b, i;
+
+	memset(on, 0, sizeof(on));
+	while (*s) {
+		char *end;
+
+		a = (int)strtol(s, &end, 10);
+		if (end == s)
+			break;
+		b = a;
+		if (*end == '-')
+			b = (int)strtol(end + 1, &end, 10);
+		for (i = a; i <= b && i >= 0 && i < DIAG_MAX_CPUS; i++)
+			on[i] = 1;
+		s = *end == ',' ? end + 1 : end;
+		if (*end != ',')
+			break;
+	}
+	if (cpu >= 0 && cpu < DIAG_MAX_CPUS)
+		on[cpu] = 0;
+
+	out[0] = 0;
+	for (i = 0; i < DIAG_MAX_CPUS; i++) {
+		if (!on[i])
+			continue;
+		a = i;
+		while (i + 1 < DIAG_MAX_CPUS && on[i + 1])
+			i++;
+		used += snprintf(out + used, used < len ? len - used : 0,
+				 a == i ? "%s%d" : "%s%d-%d", any ? "," : "",
+				 a, i);
+		any = true;
+	}
+	return any && used < len;
+}
+
+static void print_json_str(FILE *out, const char *s, size_t max)
+{
+	size_t i;
+
+	fputc('"', out);
+	for (i = 0; i < max && s[i]; i++) {
+		unsigned char ch = s[i];
+
+		if (ch == '"' || ch == '\\')
+			fprintf(out, "\\%c", ch);
+		else if (ch < 0x20 || ch >= 0x7f)
+			fprintf(out, "\\u%04x", ch);
+		else
+			fputc(ch, out);
+	}
+	fputc('"', out);
+}
+
+struct run_totals {
+	double wait_us, latency_us, culprits_us;
+};
+
+static void print_finding(FILE *out, const struct diag_finding *f,
+			  const struct run_totals *t, double culprit_ran_us,
+			  double after)
+{
+	char cpus[1024];
+
+	fprintf(out, "{\"event\":\"finding\",\"finding\":\"%s\","
+		     "\"target_pid\":%d,\"cpu\":",
+		f->kind == DIAG_CPU_CONTENTION ? "cpu_contention"
+					       : "cpu_quota_throttling",
+		f->target_pid);
+	if (f->cpu >= 0)
+		fprintf(out, "%d", f->cpu);
+	else
+		fputs("null", out);
+
+	if (f->kind == DIAG_CPU_CONTENTION) {
+		fputs(",\"culprit\":{\"comm\":", out);
+		print_json_str(out, f->culprit_comm, DIAG_COMM_LEN);
+		fprintf(out, ",\"pid\":%d}", f->culprit_pid);
+	} else {
+		fputs(",\"culprit\":null,\"cgroup\":{\"path\":", out);
+		print_json_str(out, cg_path, sizeof(cg_path));
+		fputs(",\"cpu_max\":", out);
+		print_json_str(out, cg_cpu_max, sizeof(cg_cpu_max));
+		fputc('}', out);
+	}
+
+	fprintf(out,
+		",\"evidence\":{\"messages\":%zu,\"messages_affected\":%llu,"
+		"\"avg_wait_cpu_us\":%.3f,\"wait_cpu_share_pct\":%.1f,"
+		"\"culprit_attributed_pct\":%.1f",
+		n_msgs, f->messages_affected, f->avg_wait_cpu_us,
+		t->latency_us ? 100.0 * t->wait_us / t->latency_us : 0.0,
+		t->wait_us ? 100.0 * t->culprits_us / t->wait_us : 0.0);
+	if (f->kind == DIAG_CPU_CONTENTION)
+		fprintf(out, ",\"culprit_ran_us\":%.3f", culprit_ran_us);
+	fputs("},\"fix\":", out);
+
+	if (f->kind == DIAG_CPU_CONTENTION &&
+	    other_cpus(f->cpu, cpus, sizeof(cpus))) {
+		fprintf(out, "\"taskset -a -cp %s %d\"", cpus, f->culprit_pid);
+	} else if (f->kind == DIAG_CPU_QUOTA_THROTTLING) {
+		/* Lift the quota, keep the period: "max <period>". */
+		const char *period = strchr(cg_cpu_max, ' ');
+
+		fprintf(out, "\"echo 'max %s' > /sys/fs/cgroup%s/cpu.max\"",
+			period ? period + 1 : "100000", cg_path);
+	} else {
+		fputs("null", out);
+	}
+
+	fprintf(out, ",\"expected_p99_us\":{\"before\":%.3f,\"after\":",
+		f->p99_before_us);
+	if (isnan(after))
+		fputs("null", out);
+	else
+		fprintf(out, "%.3f", after);
+	fputs("},\"confidence\":\"estimate\"}\n", out);
+}
+
+struct culprit_acc {
+	pid_t pid;
+	char comm[DIAG_COMM_LEN];
+	double ran_us, wait_us;
+	unsigned long long messages;
+};
+
+static int cmp_acc(const void *a, const void *b)
+{
+	double x = ((const struct culprit_acc *)a)->ran_us;
+	double y = ((const struct culprit_acc *)b)->ran_us;
+
+	return x > y ? -1 : x < y;
+}
+
+/* The CPU most of `pid`'s messages waited on (pid 0: all with a wait). */
+static int mode_cpu(pid_t pid)
+{
+	static unsigned int count[DIAG_MAX_CPUS];
+	unsigned int best = 0;
+	int cpu = -1;
+	size_t i;
+
+	memset(count, 0, sizeof(count));
+	for (i = 0; i < n_msgs; i++) {
+		const struct diag_msg *m = &msgs[i];
+
+		if (m->culprit_cpu >= DIAG_MAX_CPUS ||
+		    (pid ? m->culprit_pid != pid || !m->culprit_ran_us
+			 : m->wait_cpu_us < DIAG_MIN_AVG_WAIT_US))
+			continue;
+		if (++count[m->culprit_cpu] > best) {
+			best = count[m->culprit_cpu];
+			cpu = (int)m->culprit_cpu;
+		}
+	}
+	return cpu;
+}
+
+static int find_contention(FILE *out, const struct run_totals *t)
+{
+	static struct culprit_acc acc[DIAG_MAX_CULPRITS];
+	size_t n_acc = 0, i, j;
+	pid_t self = getpid();
+	int found = 0;
+	double after;
+
+	for (i = 0; i < n_msgs; i++) {
+		const struct diag_msg *m = &msgs[i];
+
+		if (!m->culprit_ran_us || m->culprit_pid == target ||
+		    m->culprit_pid == self)
+			continue;
+		for (j = 0; j < n_acc && acc[j].pid != m->culprit_pid; j++)
+			;
+		if (j == n_acc) {
+			if (n_acc == DIAG_MAX_CULPRITS)
+				continue;
+			memset(&acc[j], 0, sizeof(acc[j]));
+			acc[j].pid = m->culprit_pid;
+			memcpy(acc[j].comm, m->culprit_comm, DIAG_COMM_LEN);
+			acc[j].comm[DIAG_COMM_LEN - 1] = 0;
+			n_acc++;
+		}
+		acc[j].ran_us += m->culprit_ran_us;
+		acc[j].wait_us += m->wait_cpu_us;
+		acc[j].messages++;
+	}
+	qsort(acc, n_acc, sizeof(*acc), cmp_acc);
+
+	for (i = 0; i < n_acc && found < DIAG_MAX_FINDINGS; i++) {
+		struct diag_finding f = {
+			.kind = DIAG_CPU_CONTENTION,
+			.target_pid = target,
+			.culprit_pid = acc[i].pid,
+			.messages_affected = acc[i].messages,
+			.avg_wait_cpu_us = acc[i].wait_us / acc[i].messages,
+			.p99_before_us = p99_us(),
+		};
+
+		if (acc[i].ran_us < DIAG_MIN_CULPRIT_SHARE * t->wait_us)
+			break; /* sorted: the rest are smaller */
+		f.cpu = mode_cpu(acc[i].pid);
+		memcpy(f.culprit_comm, acc[i].comm, DIAG_COMM_LEN);
+		/* B's best fix is the top culprit's; NAN = "after":null. */
+		after = i == 0 && rank_best_p99_after_us() >= 0
+				? rank_best_p99_after_us()
+				: NAN;
+		print_finding(out, &f, t, acc[i].ran_us, after);
+		found++;
+	}
+	return found;
+}
+
+static int find_quota(FILE *out, const struct run_totals *t)
+{
+	struct diag_finding f = {
+		.kind = DIAG_CPU_QUOTA_THROTTLING,
+		.target_pid = target,
+		.p99_before_us = p99_us(),
+	};
+	double wait = 0;
+	size_t i;
+
+	if (!cg_cpu_max[0]) {
+		fprintf(stderr,
+			"diagnose: the consumer waited for a CPU, but neither "
+			"another task (%.0f%% attributed) nor a CPU quota "
+			"explains it; no finding\n",
+			t->wait_us ? 100.0 * t->culprits_us / t->wait_us : 0.0);
+		return 0;
+	}
+	for (i = 0; i < n_msgs; i++)
+		if (msgs[i].wait_cpu_us >= DIAG_MIN_AVG_WAIT_US) {
+			f.messages_affected++;
+			wait += msgs[i].wait_cpu_us;
+		}
+	f.avg_wait_cpu_us = f.messages_affected ? wait / f.messages_affected
+						: 0;
+	f.cpu = mode_cpu(0);
+	print_finding(out, &f, t, 0, NAN);
+	return 1;
+}
+
+int diagnose_finish(FILE *out)
+{
+	struct run_totals t = {0};
+	int found;
+	size_t i;
+
+	if (!sys_read)
+		read_system();
+	for (i = 0; i < n_msgs; i++) {
+		t.wait_us += msgs[i].wait_cpu_us;
+		t.latency_us += msgs[i].latency_us;
+		t.culprits_us += msgs[i].culprits_ran_us;
+	}
+	if (n_dropped)
+		fprintf(stderr, "diagnose: kept the first %zu messages "
+				"(%llu more not diagnosed)\n",
+			n_msgs, n_dropped);
+
+	if (n_msgs < DIAG_MIN_MESSAGES ||
+	    t.wait_us / n_msgs < DIAG_MIN_AVG_WAIT_US ||
+	    t.wait_us < DIAG_MIN_WAIT_SHARE * t.latency_us)
+		found = 0; /* the consumer did not wait for a CPU */
+	else if (t.culprits_us >= DIAG_MIN_COVERAGE * t.wait_us)
+		found = find_contention(out, &t);
+	else
+		found = find_quota(out, &t);
+	fflush(out);
+	return found;
+}

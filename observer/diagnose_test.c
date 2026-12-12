@@ -1,0 +1,89 @@
+/* D (#12): the finding classifier, without BPF or root. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "diagnose.h"
+#include "test_check.h"
+
+static char out[8192];
+
+/* Runs diagnose_finish() into `out`; returns the number of findings. */
+static int finish(void)
+{
+	FILE *f = tmpfile();
+	size_t n;
+	int found;
+
+	found = diagnose_finish(f);
+	rewind(f);
+	n = fread(out, 1, sizeof(out) - 1, f);
+	out[n] = 0;
+	fclose(f);
+	return found;
+}
+
+static void add(int n, double latency, double wait, double culprits,
+		double top, pid_t pid, const char *comm)
+{
+	struct diag_msg m = {
+		.latency_us = latency,
+		.wait_cpu_us = wait,
+		.culprits_ran_us = culprits,
+		.culprit_ran_us = top,
+		.culprit_pid = pid,
+		.culprit_cpu = 3,
+	};
+	int i;
+
+	strncpy(m.culprit_comm, comm, DIAG_COMM_LEN - 1);
+	for (i = 0; i < n; i++)
+		diagnose_add(&m);
+}
+
+int main(void)
+{
+	/* Clean run: no wait for a CPU -> no finding. */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(100, 30, 0.01, 0, 0, 0, "");
+	CHECK(finish() == 0);
+	CHECK(out[0] == 0);
+
+	/* Noisy neighbour: one culprit covers the wait -> one finding. */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(100, 940, 855, 855, 855, 5121, "sh");
+	CHECK(finish() == 1);
+	CHECK(strstr(out, "\"event\":\"finding\",\"finding\":\"cpu_contention\""));
+	CHECK(strstr(out, "\"target_pid\":4242,\"cpu\":3"));
+	CHECK(strstr(out, "\"culprit\":{\"comm\":\"sh\",\"pid\":5121}"));
+	CHECK(strstr(out, "\"messages_affected\":100"));
+	CHECK(strstr(out, "\"fix\":\"taskset -a -cp 0-2,4-7 5121\""));
+	CHECK(strstr(out, "\"before\":940.000,\"after\":null"));
+	CHECK(strstr(out, "\"confidence\":\"estimate\"}\n"));
+
+	/* Waits mostly unattributed and a cpu.max quota -> throttling. */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice/run-1.scope", "1000 100000", "0-7");
+	add(100, 120000, 119000, 20000, 10000, 777, "claude");
+	CHECK(finish() == 1);
+	CHECK(strstr(out, "\"finding\":\"cpu_quota_throttling\""));
+	CHECK(strstr(out, "\"culprit\":null"));
+	CHECK(strstr(out, "\"cpu_max\":\"1000 100000\""));
+	CHECK(strstr(out, "\"fix\":\"echo 'max 100000' > "
+			  "/sys/fs/cgroup/user.slice/run-1.scope/cpu.max\""));
+
+	/* Same waits without any quota: nothing explains them -> no finding. */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(100, 120000, 119000, 20000, 10000, 777, "claude");
+	CHECK(finish() == 0);
+
+	/* Waiting is a tiny part of a long latency (io-intensive baseline). */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(100, 94000, 470, 470, 470, 99, "kworker");
+	CHECK(finish() == 0);
+
+	return TEST_RESULT("diagnose_test");
+}

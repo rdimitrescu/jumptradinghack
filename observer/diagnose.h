@@ -1,0 +1,70 @@
+/*
+ * D (#12): structured findings. Collects every message of the run (fed by
+ * blame.c through blame_cfg.on_message) and, at the end of the run, prints
+ * one {"event":"finding",...} JSON line per diagnosed cause:
+ *
+ *   cpu_contention        the consumer waited for its CPU behind a named task
+ *   cpu_quota_throttling  it waited, but the CPU was mostly free: its cgroup's
+ *                         cpu.max (CFS bandwidth) held it back
+ *
+ * No libbpf and no BPF: the classifier is unit-tested (diagnose_test.c).
+ */
+#ifndef OBSERVER_DIAGNOSE_H
+#define OBSERVER_DIAGNOSE_H
+
+#include <stddef.h>
+#include <stdio.h>
+#include <sys/types.h>
+
+#define DIAG_COMM_LEN 16
+
+/* One message, as the diagnosis sees it (from A1-A3's msg_event). */
+struct diag_msg {
+	double latency_us;
+	double wait_cpu_us;
+	double culprits_ran_us;	 /* all tasks seen on the CPU during the wait */
+	double culprit_ran_us;	 /* the top one; 0 = no culprit */
+	pid_t culprit_pid;	 /* tgid of the top culprit */
+	unsigned int culprit_cpu; /* the consumer's CPU during the wait */
+	char culprit_comm[DIAG_COMM_LEN];
+};
+
+enum diag_kind {
+	DIAG_CPU_CONTENTION,
+	DIAG_CPU_QUOTA_THROTTLING,
+};
+
+/* A finding, before it is printed. */
+struct diag_finding {
+	enum diag_kind kind;
+	pid_t target_pid;
+	int cpu;	 /* the contended CPU; -1 = unknown */
+	pid_t culprit_pid; /* 0 for cpu_quota_throttling */
+	char culprit_comm[DIAG_COMM_LEN];
+	unsigned long long messages_affected;
+	double avg_wait_cpu_us;	   /* over the affected messages */
+	double p99_before_us;	   /* p99 latency of the whole run */
+};
+
+/* Start a run for `target_pid`. Resets everything collected so far. */
+void diagnose_start(pid_t target_pid);
+/* Add one message (in arrival order). */
+void diagnose_add(const struct diag_msg *m);
+/*
+ * Override what diagnose_start()/the first message read from the system:
+ * the target's cgroup v2 path and its cpu.max ("max 100000" = no quota),
+ * and the online CPU list ("0-19"). For tests; NULL keeps the current value.
+ */
+void diagnose_set_system(const char *cgroup, const char *cpu_max,
+			 const char *online_cpus);
+/* Print the run's findings, one JSON line each; returns how many. */
+int diagnose_finish(FILE *out);
+
+/*
+ * expected_p99_us.after comes from B (#10, rank.h): rank_best_p99_after_us(),
+ * the p99 without the run's best-ranked culprit, so only the top
+ * cpu_contention finding gets it (--diagnose turns on --rank, and main.c
+ * prints the fix_ranking line before the findings). Otherwise "after":null.
+ */
+
+#endif /* OBSERVER_DIAGNOSE_H */

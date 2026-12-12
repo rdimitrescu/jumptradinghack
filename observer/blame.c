@@ -12,6 +12,7 @@
 #include "blame.h"
 #include "blame_api.h"
 #include "blame.skel.h"
+#include "diagnose.h"
 #include "rank.h"
 
 /* log2 buckets in microseconds: <1, <2, <4, ... <2^(N-2), >=2^(N-2) */
@@ -145,6 +146,20 @@ static void account(const struct msg_event *e)
 	if (cfg.rank) /* B: the whole run, not reset per Interval */
 		rank_add(e->latency_ns, e->culprit.comm, e->culprit.pid,
 			 e->culprit.cpu, e->culprit.ran_ns);
+	if (cfg.diagnose) { /* D: the whole run */
+		struct diag_msg d = {
+			.latency_us = e->latency_ns / 1000.0,
+			.wait_cpu_us = e->wait_cpu_ns / 1000.0,
+			.culprits_ran_us = e->culprit_total_ns / 1000.0,
+			.culprit_ran_us = e->culprit.ran_ns / 1000.0,
+			.culprit_pid = (pid_t)e->culprit.pid,
+			.culprit_cpu = e->culprit.ran_ns ? e->culprit.cpu
+							 : e->cpu,
+		};
+
+		memcpy(d.culprit_comm, e->culprit.comm, DIAG_COMM_LEN);
+		diagnose_add(&d);
+	}
 }
 
 static bool passes_filters(const struct msg_event *e)

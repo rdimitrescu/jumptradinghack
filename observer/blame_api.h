@@ -10,6 +10,7 @@ struct blame_cfg {
 	bool breakdown;	       /* A2 keys in events and Samples */
 	bool culprit;	       /* A3: who held the consumer's CPU */
 	bool rank;	       /* B: fix ranking (needs culprit) */
+	bool diagnose;	       /* D: findings (needs culprit) */
 	double slower_than_us; /* 0 = all messages */
 	char symbol[8];	       /* "" = all symbols */
 };

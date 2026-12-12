@@ -20,6 +20,7 @@
 #include "blame_api.h"
 #include "cli.h"
 #include "cost.h"
+#include "diagnose.h"
 #include "observer.h"
 #include "observer.skel.h"
 #include "stats.h"
@@ -249,8 +250,6 @@ int main(int argc, char **argv)
 			strerror(errno));
 		return 1;
 	}
-	if (opts.diagnose)
-		info("Note: --diagnose is not built yet; ignored\n");
 
 	if (opts.cmd) {
 		child = spawn_stopped(opts.cmd);
@@ -304,10 +303,13 @@ int main(int argc, char **argv)
 			.breakdown = opts.breakdown,
 			.culprit = opts.culprit,
 			.rank = opts.rank,
+			.diagnose = opts.diagnose,
 			.slower_than_us = opts.slower_than_us,
 		};
 
 		memcpy(bc.symbol, opts.symbol, sizeof(bc.symbol));
+		if (opts.diagnose)
+			diagnose_start(pid); /* D (#12) */
 		blame_configure(&bc);
 		blame_on = !blame_open(pid);
 		if (!blame_on)
@@ -354,6 +356,8 @@ int main(int argc, char **argv)
 	}
 	if (blame_on)
 		blame_print_rank(); /* B (#10): end of run, after the last Sample */
+	if (blame_on && opts.diagnose)
+		diagnose_finish(stdout); /* D (#12): after B's ranking */
 	ret = 0;
 
 out:

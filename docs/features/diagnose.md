@@ -1,0 +1,149 @@
+# D: Structured findings (`--diagnose`, #12)
+
+## What it does
+
+A1-A3 give a breakdown and a culprit name per message. D reads the whole run and
+answers in one line what was wrong, with the evidence, a fix and the expected gain.
+The same JSON line format serves people, CI and agents (G):
+
+```json
+{"event":"finding","finding":"cpu_contention","target_pid":386699,"cpu":3,
+ "culprit":{"comm":"sh","pid":386691},
+ "evidence":{"messages":100,"messages_affected":100,"avg_wait_cpu_us":186.557,
+             "wait_cpu_share_pct":68.9,"culprit_attributed_pct":100.0,
+             "culprit_ran_us":18655.716},
+ "fix":"taskset -a -cp 0-2,4-19 386691",
+ "expected_p99_us":{"before":297.165,"after":145.035},
+ "confidence":"estimate"}
+```
+
+Turned on with **`--diagnose`**, which implies `--culprit` (A3) and `--rank` (B).
+Findings are printed once, **at the end of the run** (Target exit, `-d`, or
+Ctrl-C), after the last Sample and after B's `fix_ranking` line. A run with
+nothing to report prints no finding line. Without `--diagnose` nothing changes:
+no flags still prints the required Sample byte for byte.
+
+Single enable point: `blame_cfg.diagnose` (`observer/blame_api.h`). When it is
+on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
+`--slower-than`) only drop event lines, so they do not change the findings.
+
+## Schema
+
+| Key | Meaning |
+| --- | ------- |
+| `event` | Always `"finding"`. It is an event line like `"message"` and `"fix_ranking"`. |
+| `finding` | `cpu_contention` or `cpu_quota_throttling` (below). |
+| `target_pid` | The observed process. |
+| `cpu` | The CPU the consumer waited on. For contention it is where most of the culprit's messages waited. For a quota it is the CPU most delayed messages ran on. |
+| `culprit` | `{"comm","pid"}` of the task to move (pid = tgid). `null` for a quota: no task is to blame. |
+| `cgroup` | Quota only: `{"path","cpu_max"}`, the cgroup v2 that holds the quota and its `cpu.max`. |
+| `evidence.messages` | Messages in the run. |
+| `evidence.messages_affected` | Contention: messages where this pid was the top culprit. Quota: messages with `wait_cpu` ≥ 20 µs. |
+| `evidence.avg_wait_cpu_us` | Average `wait_cpu` over the affected messages. |
+| `evidence.wait_cpu_share_pct` | Σ `wait_cpu` / Σ latency over the run. |
+| `evidence.culprit_attributed_pct` | Σ `culprits_ran_us` / Σ `wait_cpu`: how much of the waiting A3 put a name on. |
+| `evidence.culprit_ran_us` | Contention only: the culprit's run time on the CPU while the consumer waited. |
+| `fix` | A command a person can run. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
+| `expected_p99_us.before` | p99 latency of the run (same rank as the Sample's `p99`). |
+| `expected_p99_us.after` | p99 without the culprit, from B (`rank_best_p99_after_us()`, `observer/rank.h`). Only the top `cpu_contention` finding gets it, since B's number belongs to its best-ranked culprit. It is `null` for other findings and for a quota: B models removing a task, not lifting a quota. |
+| `confidence` | Always `"estimate"`. Nothing is applied automatically; G re-runs the observer to check the fix. |
+
+## The rules
+
+All thresholds sit in `observer/diagnose.c`. They were calibrated on the recorded
+scenarios (`results/scenarios/`, F #14):
+
+| Recorded run | msgs | avg `wait_cpu` | `wait_cpu` / latency | attributed |
+| --- | ---: | ---: | ---: | ---: |
+| baseline market-data | 100 | 0.1 µs | 0.0 % | – |
+| baseline io-intensive | 10,000 | 469 µs | **0.5 %** | 0 % |
+| neighbour (stress-ng ×2) | 100 | 5,769 µs | 86.9 % | **100 %** |
+| quota 1 % | 100 | 120,149 µs | 99.1 % | **23.5 %** |
+
+1. **Did the consumer wait for a CPU?** The run needs at least 5 messages, an
+   average `wait_cpu` of at least 20 µs, and `wait_cpu` making up at least 20 % of
+   the total latency. Otherwise there is no finding. The second condition keeps
+   io-intensive's baseline silent: its 469 µs of waiting is noise next to 94 ms
+   of queueing.
+2. **Was the CPU busy with someone else?** If attributed ≥ 50 %, the finding is
+   **`cpu_contention`**. One finding is printed per culprit pid that held at
+   least 20 % of all `wait_cpu`, at most 3. The target's own pid and the observer
+   are never named.
+3. **Otherwise the CPU was mostly free** while the consumer was runnable. That
+   happens when its cgroup has a CPU quota and the kernel throttled it (CFS
+   bandwidth). D reads `/proc/<pid>/cgroup` and walks up the tree to the first
+   `cpu.max` that is not `max`. If one is found, the finding is
+   **`cpu_quota_throttling`**. If no quota is found either, nothing explains the
+   wait. D then prints a note on stderr and no finding, so it never guesses a
+   cause.
+
+The 50 % split follows the scenarios' finding (#14): in a quota run, A3 still
+names whatever ran on the core (`claude`, `orca-ide`), so a name alone would
+mislead. The coverage tells the two causes apart. The cgroup is read at the first
+message, not at attach, because in launch mode `systemd-run` moves the target into
+its scope only after exec.
+
+## How it was checked
+
+Dev machine (20 CPUs, kernel 7.0.0-1007-vmware, VMware), `sudo -n`,
+market-data/unix, 100 messages, consumer launched by the observer.
+
+```bash
+cd market-data/unix-sock
+taskset -c 3 sh -c 'while :; do :; done' &          # noisy neighbour
+bazel-bin/market-data/md-unix-producer &
+sudo -n bazel-bin/observer/observer --diagnose -- taskset -c 3 bazel-bin/market-data/md-unix-consumer
+```
+
+| Run | Findings |
+| --- | -------- |
+| busy loop (`sh`, pid 386691) on CPU 3 | **exactly one** `cpu_contention`, `culprit` = `sh` pid 386691 (the busy loop), all 100 messages, 100 % attributed. `fix`: `taskset -a -cp 0-2,4-19 386691`. p99 297 µs → 145 µs (B's estimate). Example above. |
+| clean, consumer on CPU 3 (avg `wait_cpu` 0.016 µs) | **none** (B's `fix_ranking` line is still printed) |
+| `--culprit` only, clean | no finding and no `fix_ranking` line: output as before D |
+| quota: `systemd-run --user --scope -p CPUQuota=1%` around the consumer | one `cpu_quota_throttling` (below) |
+
+Every output line parses as JSON. `bazel test //...` includes `diagnose_test`,
+which covers the classifier without BPF: clean, neighbour, quota, unexplained
+wait, and waiting that is a small share of latency.
+
+The quota run, with the wrapper by hand (output to a scratch file, not `results/`):
+
+```json
+{"event":"finding","finding":"cpu_quota_throttling","target_pid":387043,"cpu":0,
+ "culprit":null,
+ "cgroup":{"path":"/user.slice/user-1000.slice/user@1000.service/app.slice/run-p387043-i372287.scope",
+           "cpu_max":"1000 100000"},
+ "evidence":{"messages":100,"messages_affected":99,"avg_wait_cpu_us":61054.619,
+             "wait_cpu_share_pct":99.7,"culprit_attributed_pct":1.0},
+ "fix":"echo 'max 100000' > /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-p387043-i372287.scope/cpu.max",
+ "expected_p99_us":{"before":61283.441,"after":null},"confidence":"estimate"}
+```
+
+In the same run, B's `fix_ranking` ranked "isolate CPU 0 from orca-ide" first
+with a 0.7 % gain. Removing a task cannot help here, and D says so: the wait
+comes from the quota.
+
+## What it shows
+
+- **One line per cause, with its proof.** The noisy-neighbour run produces a
+  single finding. It names the exact pid that was started as the neighbour and
+  includes a command that moves it. A clean run produces nothing.
+- **Coverage tells contention from throttling.** Both look identical in A2's
+  breakdown: `wait_cpu` goes up and `kernel` stays flat. A3 always finds
+  *someone* on the core. The share of the wait those tasks actually covered
+  (100 % vs 1-24 %) decides between "move this task" and "lift this quota". The
+  cgroup's `cpu.max` confirms it.
+- **The estimate is B's, and it is labelled.** `expected_p99_us.after` is the
+  counterfactual from fix ranking (B): 297 → 145 µs here. `confidence` stays
+  `estimate` until the loop (G) re-runs and measures it.
+
+## Limits
+
+- Findings are per run, not per Interval. A `-p` attach that runs for a long time
+  reports at Ctrl-C. At most 4 M messages are kept; the rest are counted on stderr.
+- Only CPU causes (A2's `wait_cpu`) are diagnosed. `queued` (a slow consumer) and
+  `kernel` time have no finding yet.
+- A quota on a cgroup v1 hierarchy is not read (v2 only).
+- `taskset` moves the culprit off the CPU. If the culprit is pinned on purpose
+  (or is the producer), isolating the consumer's CPU is the other way to apply
+  the same fix.

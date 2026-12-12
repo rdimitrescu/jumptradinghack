@@ -183,7 +183,9 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 			o->cost = true;
 			break;
 		case OPT_DIAGNOSE:
-			o->diagnose = o->latency = o->breakdown = true;
+			/* D classifies A3's culprits; B fills "after" */
+			o->diagnose = o->rank = o->culprit = true;
+			o->latency = o->breakdown = true;
 			break;
 		case OPT_RANK:
 			/* B ranks A3's culprits */

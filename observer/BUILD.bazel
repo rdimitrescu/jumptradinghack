@@ -84,6 +84,7 @@ cc_binary(
     deps = [
         ":blame_skel",
         ":cli",
+        ":diagnose",
         ":observer_skel",
         ":rank",
         ":stats",
@@ -187,4 +188,31 @@ cc_test(
         "-Wextra",
     ],
     deps = [":rank"],
+)
+
+# D (#12): structured findings. User space only, unit-tested.
+cc_library(
+    name = "diagnose",
+    srcs = ["diagnose.c"],
+    hdrs = ["diagnose.h"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    linkopts = ["-lm"],
+    deps = [":rank"],
+)
+
+cc_test(
+    name = "diagnose_test",
+    size = "small",
+    srcs = [
+        "diagnose_test.c",
+        "test_check.h",
+    ],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    deps = [":diagnose"],
 )
