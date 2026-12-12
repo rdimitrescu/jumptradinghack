@@ -16,7 +16,7 @@ then proves the fix worked. Without changing a line of the application.*
 
 ![µblame TUI: a noisy neighbour takes the consumer's core](docs/img/report/tui-neighbour.png)
 
-> **Run it:** `./demo.sh` (one minute) · **everything:** `./build_and_run.sh` ·
+> **Run it:** `./demo_agent.sh` (find → fix → verify) · `./demo_tui.sh` (live TUI) · **everything:** `./build_and_run.sh` ·
 > **artefacts:** [`results-final/`](results-final/) · **every number in detail:** [docs/REPORT-full.md](docs/REPORT-full.md)
 
 ---
