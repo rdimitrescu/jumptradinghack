@@ -33,7 +33,7 @@ the host cannot see inside a guest.
 ## How it was measured
 
 Bare metal, Ryzen 7 7735HS (16 CPUs), kernel 7.0.0-44-generic, stress-ng 0.20.01,
-µblame `--culprit` (A3 not merged yet, so the breakdown only).
+µblame `--culprit`; the first tables were taken before A3 landed (breakdown only).
 
 | Scenario (market-data/unix, 100 msgs) | p50 | p99 | avg queued | avg wait_cpu | avg kernel |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -58,9 +58,20 @@ Bare metal, Ryzen 7 7735HS (16 CPUs), kernel 7.0.0-44-generic, stress-ng 0.20.01
   change: p50 and breakdown are within noise of the baseline. Page-fault metrics
   (idea I10) are not built, so memory pressure would only appear indirectly
   (slower syscalls, `queued`).
-- With A3, the neighbour run names `stress-ng-cpu` and the quota run shows the CPU
-  idle (no task to blame), which tells the two `wait_cpu` causes apart. Re-run
-  after A3 lands.
+- **With A3 (`--culprit`), the two `wait_cpu` causes separate, but not by the name.**
+  Re-run after A3 landed (p50 6.6 ms neighbour, 99 ms quota this time):
+
+  | | top culprit (messages) | culprit `ran_us` / `wait_cpu_us` (median) |
+  | --- | --- | ---: |
+  | neighbour | `stress-ng-cpu` (100 of 100) | **0.52** (two stress-ng workers share the core) |
+  | quota 1% | `claude` (76), `DedicatedWorker` (23) | **0.13** |
+
+  The neighbour run names the right task. In the quota run the "culprits" are
+  whatever happened to run on that core while the consumer was **throttled by its
+  own quota**: the CPU was mostly free, and the named tasks covered only ~13 % of
+  the wait. So a culprit name alone can mislead; the coverage tells the causes
+  apart. Rule for D (#12): if the culprits cover well under half of `wait_cpu`,
+  report "CPU quota throttling (cgroup)", not "contention with <task>".
 
 ## Notes
 
