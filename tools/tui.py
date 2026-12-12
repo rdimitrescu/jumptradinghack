@@ -322,12 +322,7 @@ def header(s):
     t = Text(style=f"on {TH['bg']}")
     t.append(" ● ", style=TH["dim"] if s.done else TH["bad"])
     t.append("µblame ", style=TH["title"])
-    for i, name in ((1, "Overview"), (2, "Messages"), (3, "Help")):
-        if s.page == i:
-            t.append(f" {i} {name} ", style=f"bold {TH['bg']} on {TH['accent']}")
-        else:
-            t.append(f" {i} {name} ", style=TH["dim"])
-    t.append("   ")
+    t.append("  ")
     t.append("EXITED" if s.done else "LIVE", style=TH["dim"] if s.done else f"bold {TH['bad']}")
     t.append(f"  {time.monotonic() - s.start:.0f}s", style=TH["dim"])
     t.append("   target ", style=TH["dim"])
@@ -704,8 +699,13 @@ def loop_panel(s):
 
 def footer(s):
     t = Text(style=f"on {TH['bg']}")
-    for k, what in (("1", "overview"), ("2", "messages"), ("3", "help"), ("space", "pause"),
-                    ("t", "theme"), ("q", "quit")):
+    for i, name in ((1, "Overview"), (2, "Messages"), (3, "Help")):
+        if s.page == i:
+            t.append(f" {i} {name} ", style=f"bold {TH['bg']} on {TH['accent']}")
+        else:
+            t.append(f" {i} {name} ", style=TH["dim"])
+    t.append(" │", style=TH["panel"])
+    for k, what in (("space", "pause"), ("t", "theme"), ("q", "quit")):
         t.append(f" {k} ", style=f"bold {TH['accent']}")
         t.append(f"{what}  ", style=TH["dim"])
     t.append("│", style=TH["panel"])
