@@ -79,7 +79,8 @@ static void test_tui(void)
 	char **c = ARGV("--tui", "-o", "f.json", "-p", "7");
 
 	CHECK(parse(ARGC(ARGV("--tui", "-p", "7")), a, &o) == CLI_OK);
-	CHECK(o.tui && o.culprit && o.breakdown && o.latency);
+	CHECK(o.tui && o.culprit && o.breakdown && o.latency && o.diagnose &&
+	      o.rank && o.cost); /* --tui alone = --all */
 
 	CHECK(parse(ARGC(ARGV("--tui", "--latency", "-p", "7")), b, &o) ==
 	      CLI_OK);

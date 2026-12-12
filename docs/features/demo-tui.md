@@ -22,7 +22,7 @@ Panels:
 | culprits: who held the CPU, messages and run time; **coverage** of `wait_cpu` (warns "mostly not contention (quota throttling?)" under 50 %) | A3 (`culprit`, `culprit_attributed_pct`) |
 | syscalls: the required histogram of the last Sample | required output |
 | slowest messages: top 5 with their breakdown and culprit | A1–A3 |
-| events: any other event line (findings, fix ranking, cost) as it arrives | D, B, C |
+| diagnosis & fixes: D's findings (⚠ finding, evidence, `fix:` command, expected p99) and B's fix ranking, as text | D, B |
 
 Needs Python 3 and `rich`, no root.
 

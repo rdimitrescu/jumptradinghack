@@ -204,11 +204,60 @@ def syscall_panel(s):
     return Panel(Group(head, t), title="syscalls (required output)", box=box.ROUNDED)
 
 
+def render_finding(e):
+    t = Text()
+    c = e.get("culprit") or {}
+    ev = e.get("evidence") or {}
+    t.append("⚠ " + e.get("finding", "finding"), style="bold yellow")
+    if "cpu" in e:
+        t.append(f" on CPU {e['cpu']}")
+    if c:
+        t.append(f": {c.get('comm', '?')} (pid {c.get('pid', '?')})", style="bold")
+    bits = []
+    if "messages_affected" in ev:
+        bits.append(f"{ev['messages_affected']}/{ev.get('messages', '?')} msgs affected")
+    if "wait_cpu_share_pct" in ev:
+        bits.append(f"waiting for CPU = {ev['wait_cpu_share_pct']:.0f} % of latency")
+    if "culprit_attributed_pct" in ev:
+        bits.append(f"culprit explains {ev['culprit_attributed_pct']:.0f} % of the wait")
+    if bits:
+        t.append("\n   " + " · ".join(bits), style="dim")
+    if e.get("fix"):
+        t.append("\n   fix: ", style="bold")
+        t.append(e["fix"], style="bold green")
+    exp = e.get("expected_p99_us")
+    if exp:
+        t.append(f"   p99 {fmt_us(exp.get('before', 0))} → {fmt_us(exp.get('after', 0))}", style="green")
+        if e.get("confidence"):
+            t.append(f" ({e['confidence']})", style="dim")
+    return t
+
+
+def render_ranking(e):
+    t = Text()
+    t.append("fix ranking", style="bold cyan")
+    t.append(f" ({e.get('confidence', '')}), p99 now {fmt_us(e.get('p99_us', 0))}:")
+    for i, f in enumerate(e.get("fixes", [])[:4], 1):
+        t.append(f"\n   {i}. {f.get('fix', '?')}")
+        t.append(f"   p99 → {fmt_us(f.get('p99_after_us', 0))}", style="green")
+        t.append(f"  (-{f.get('gain_pct', 0):.0f} %)", style="bold green")
+    return t
+
+
 def events_panel(s):
     if not s.other_events:
-        return Panel(Text("findings, fix ranking and cost appear here", style="dim"), title="events")
-    lines = [Text(json.dumps(e)[:160], overflow="ellipsis", no_wrap=True) for e in s.other_events]
-    return Panel(Group(*lines), title="events (D / B / C)", box=box.ROUNDED)
+        msg = "findings (--diagnose) and the fix ranking (--rank) appear here; --all turns them on"
+        return Panel(Text(msg, style="dim"), title="diagnosis & fixes")
+    parts = []
+    for e in s.other_events:
+        ev = e.get("event")
+        if ev == "finding":
+            parts.append(render_finding(e))
+        elif ev == "fix_ranking":
+            parts.append(render_ranking(e))
+        else:
+            parts.append(Text(json.dumps(e)[:200], overflow="ellipsis", no_wrap=True, style="dim"))
+    return Panel(Group(*parts), title="diagnosis & fixes (D / B)", box=box.ROUNDED)
 
 
 def render(s):
@@ -221,7 +270,7 @@ def render(s):
                             Layout(name="mid", size=10), Layout(name="bottom"))
         layout["top"].split_row(Layout(latency_panel(s), ratio=2), Layout(breakdown_panel(s), ratio=3))
         layout["mid"].split_row(Layout(culprit_panel(s), ratio=2), Layout(syscall_panel(s), ratio=3))
-        layout["bottom"].split_column(Layout(slowest_panel(s)), Layout(events_panel(s), size=6))
+        layout["bottom"].split_column(Layout(slowest_panel(s)), Layout(events_panel(s), size=10))
         return layout
 
 

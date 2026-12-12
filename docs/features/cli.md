@@ -73,8 +73,8 @@ sudo ublame --all -- ./md-unix-consumer | tools/tui.py
 `ublame --tui ...` is the same as `ublame ... | tools/tui.py`, in one command:
 the observer starts `tools/tui.py` as a child **as the invoking user** (not root,
 `SUDO_UID`), pipes its JSON lines into it and keeps the terminal free of its own
-messages. Alone, `--tui` turns on `--culprit` (latency, breakdown, culprit); explicit
-feature flags are kept as given. `--tui` with `-o` is an error. When the Target exits
+messages. Alone, `--tui` turns on `--all` (latency, breakdown, culprit, cost, findings, fix
+ranking); explicit feature flags are kept as given. `--tui` with `-o` is an error. When the Target exits
 the TUI keeps the last frame ("target exited · Ctrl-C to quit"); Ctrl-C ends both.
 `tools/tui.py` is found by walking up from the current directory, or via `$UBLAME_TUI`.
 

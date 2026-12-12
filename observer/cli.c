@@ -64,7 +64,7 @@ void cli_usage(FILE *f, const char *prog)
 		"      --tui              live terminal view (tools/tui.py) "
 		"instead "
 		"of JSON;\n"
-		"                         alone it turns on --culprit\n"
+		"                         alone it turns on --all\n"
 		"  -q, --quiet            no informational messages on stderr\n"
 		"  -v, --verbose          libbpf debug output on stderr\n"
 		"  -h, --help             this help\n"
@@ -267,9 +267,11 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 			fprintf(err, "%s: --tui and -o are exclusive\n", prog);
 			return CLI_ERROR;
 		}
-		/* The TUI is about messages: without a feature, show everything. */
-		if (!o->latency && !o->cost && !o->diagnose && !o->rank)
+		/* Without a feature flag, the TUI shows everything (= --all). */
+		if (!o->latency && !o->cost && !o->diagnose && !o->rank) {
 			o->latency = o->breakdown = o->culprit = true;
+			o->cost = o->diagnose = o->rank = true;
+		}
 	}
 
 	if (optind < argc) {
