@@ -485,6 +485,19 @@ def slowest_panel(s, rows, detail=False):
     return panel(t, "Slowest messages · what each one was waiting for")
 
 
+def slowest_compact(s, rows):
+    """The Overview's narrow right column: symbol, latency and the part that dominated.
+    The bar and culprit live on page 2 (slowest_panel detail) and in the Culprits panel."""
+    t = Table(box=None, expand=True, show_edge=False, pad_edge=False, header_style=TH["dim"])
+    t.add_column("SYMBOL", no_wrap=True, overflow="ellipsis")
+    t.add_column("LATENCY", justify="right", no_wrap=True)
+    t.add_column("MOSTLY", no_wrap=True, overflow="ellipsis")
+    for r in s.slowest[:rows]:
+        t.add_row(Text(r[5], style=TH["accent"]), Text(fmt_us(r[1]), style="bold"),
+                  dominant(r[2], r[3], r[4]))
+    return panel(t, "Slowest messages")
+
+
 # Findings whose `fix` is a command a person can run; any other kind (slow_consumer,
 # #55) gets advice: it is shown as text, never behind a `$` prompt.
 COMMAND_FIXES = ("cpu_contention", "cpu_quota_throttling")
@@ -751,11 +764,11 @@ def render(s):
             mid.split_row(Layout(distribution_panel(s), ratio=3),
                           Layout(culprit_panel(s), ratio=2))
             bot = Layout(name="bot")
-            # D's richer findings (#53 on) need the room more than the slowest messages do
+            # the diagnosis (or the agent loop in its place) is the headline: it gets the
+            # left and most of the row; the slowest messages are a narrow list beside it
             loop = s.proposal is not None or s.verdict is not None
-            wide = loop or any("impact" in e for e in s.findings)
-            bot.split_row(Layout(slowest_panel(s, rows=8), ratio=1 if wide else 3),
-                          Layout(loop_panel(s) if loop else diagnosis_panel(s), ratio=1 if wide else 2))
+            bot.split_row(Layout(loop_panel(s) if loop else diagnosis_panel(s), ratio=4),
+                          Layout(slowest_compact(s, rows=8), ratio=1, minimum_size=34))
             bodies = [top, mid, bot]
         lay.split_column(Layout(header(s), size=1), *bodies, Layout(footer(s), size=1))
         # no outer Panel: its blank top/bottom lines pushed the key bar off the screen

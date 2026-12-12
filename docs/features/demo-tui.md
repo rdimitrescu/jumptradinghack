@@ -90,8 +90,8 @@ who → what to do.
 | Now | p50 / p99 / p99.9 / max; **WHY**: share of queued / waiting for a CPU / kernel with bars, avg per message and a one-line verdict ("the consumer is too slow for the feed", "another task is taking the consumer's CPU"); the required syscall histogram; BPF cost per message |
 | How latency is distributed | one bar per latency range (1-2-5 steps) with % of messages and the ranges holding p50 and p99 marked |
 | Culprits | who held the consumer's core, messages, run time, share bar, coverage gauge (warns under 50 %: quota throttling?) |
-| Slowest messages | symbol, latency, a stacked bar with its legend in the header, MOSTLY ("79% wait cpu"), culprit; page 2 adds the three parts in µs |
-| Diagnosis & fixes | D's findings with the `$ fix` command and expected p99, B's fix ranking ("not worth it" under 5 %) |
+| Diagnosis & fixes | bottom left, most of the row (4:1): D's findings with the `$ fix` command and expected p99, B's fix ranking ("not worth it" under 5 %); the Agent loop panel takes its place during `agent_loop.py --tui` |
+| Slowest messages | bottom right, narrow (at least 34 columns): symbol, latency, MOSTLY ("79% wait cpu"); page 2 has the full view: a stacked bar with its legend in the header, the three parts in µs, culprit |
 
 Pages: `1` Overview, `2` Messages (40 slowest), `3` Help. Keys: `space` pause, `t` theme
 (amber, nord, mono for projectors), `q` quit. `--once --page N --theme NAME` prints one frame.
