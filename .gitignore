@@ -6,3 +6,4 @@ io-intensive/*/updates.log
 # Plot script output (tools/plot.py) and its local matplotlib venv
 plots/
 .venv/
+__pycache__/
