@@ -26,8 +26,12 @@ docs/scripts/smoke-test.sh
      `"event"` key are per-message events added by A1
      ([message-latency.md](message-latency.md)); they only have to be valid JSON;
    - there is at least one Sample and the total `syscall_count` is > 0.
+5. Repeats steps 2-4 with a fresh producer and `observer --latency --breakdown`:
+   A1 per-message event lines are interleaved with the Samples, and an event
+   printed in the middle of a Sample made both lines invalid JSON (#48), so
+   every line must still parse.
 
-It prints the observer's stderr and stdout, then `SMOKE TEST PASSED`, or
+It prints the observer's stderr and the first 40 lines of stdout, then `SMOKE TEST PASSED`, or
 `SMOKE TEST FAILED: <reason>` and exits 1.
 
 Root: as root the observer runs directly; otherwise it runs through `sudo -n`,
@@ -94,3 +98,5 @@ SMOKE TEST PASSED
   across machines, only the duration histogram moves.
 - Every push now proves that the BPF side still loads and produces well-formed
   Samples, which unit tests (T2) cannot.
+- #48: locally (kernel 7.0.0-44) both runs pass: 1 Sample, 139 syscalls; the
+  `--latency --breakdown` run adds 100 event lines, all valid JSON.
