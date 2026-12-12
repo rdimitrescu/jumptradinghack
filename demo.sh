@@ -7,8 +7,8 @@
 #   ./demo.sh --tui-only   skips step 1 (no root, no stress-ng needed)
 set -euo pipefail
 cd "$(dirname "$0")"
-rec=results-final/scenarios/neighbour-market-data-unix.json
-[ -f "$rec" ] || rec=results/scenarios/neighbour-market-data-unix.json
+rec=results-final/scenarios/diagnose-neighbour-market-data-unix.json
+[ -f "$rec" ] || rec=results/scenarios/diagnose-neighbour-market-data-unix.json
 
 if [ "${1:-}" != --tui-only ]; then
 	echo "== building (first time only takes a while)"
