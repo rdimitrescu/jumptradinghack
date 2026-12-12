@@ -10,11 +10,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  # Several agents push to main back to back: keep every commit's result on
-  # main (so a red run points at the commit that broke it), cancel elsewhere.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+# No concurrency group on purpose: several agents push to main back to back,
+# and a group keeps only one pending run (newer pushes cancel queued ones even
+# with cancel-in-progress: false). Without it every commit gets its own result.
 
 jobs:
   build-and-lint:

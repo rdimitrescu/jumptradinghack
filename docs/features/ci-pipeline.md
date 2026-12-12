@@ -14,8 +14,10 @@
 | clang-format | `clang-format --dry-run --Werror --style=file observer/*.c observer/*.h` with `observer/.clang-format` (kernel style) |
 | shellcheck | `shellcheck run.sh docs/scripts/*.sh` |
 
-On `main`, runs are not cancelled when a newer push arrives, so each commit keeps
-its own result. The README has a status badge for `main`.
+The workflow has no `concurrency` group, so every push gets its own run, which
+points straight at the commit that broke `main`. A first version used a group and
+lost runs: GitHub keeps only one pending run per group, so a newer push cancels a
+queued run even with `cancel-in-progress: false`. The README has a status badge for `main`.
 
 Out of scope: loading the BPF programs (T3 smoke test, `smoke.yml`) and unit
 tests (T2, `tests.yml`); each has its own workflow.
