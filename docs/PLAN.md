@@ -8,6 +8,26 @@ Document de lucru pentru echipă (12 dec 2026). Predarea e la **17:00**.
 
 ---
 
+## 0. Decizii (12:40)
+
+- **Propoziția de vânzare, repetată la prezentare:** „µblame vă spune de ce a fost lent fiecare
+  mesaj, ce să reparați primul și verifică dacă reparația chiar a mers, fără nicio linie schimbată
+  în aplicație și cu un cost pe care îl măsoară singur.” Restul funcțiilor sunt dovezi pentru ea.
+- **Produsul e CLI-ul** (`observer`, linii JSON). De el depind diagnosticul (D), CI-ul (E) și
+  agentul (G), iar așa îl folosesc inginerii pe servere.
+- **TUI-ul e doar pentru demo** (#37): subțire, read-only, citește stream-ul JSON și nu are logică
+  proprie. Construit ultimul și tăiat primul.
+- **Ce NU facem:** ideile I01–I25 rămân pe dinafară, cu excepțiile ieftine care ajută povestea:
+  I25 (`sudo -n`), I03 (percentile p99), I01 (detaliere pe syscall). Ideile acoperite de A
+  (I07, I08, I09, I18) se închid ca acoperite.
+- **Ownership pe ce lipsea:** raportul final (#42) și scriptul de demo, cu rularea finală (#43): Alex.
+- **Rularea finală:** o singură dată, după freeze, pe mașina lui Alex (bare metal, cifre mai curate
+  decât pe VMware).
+- **Plan B pentru A1:** dacă la 14:30 citirea pachetului nu merge, vinovatul se calculează doar din
+  scheduler (vezi secțiunea 4).
+
+---
+
 ## 1. Problema: ce spune cercetarea
 
 Nu e doar părerea noastră. Literatura pe latență și eBPF repetă trei probleme:
