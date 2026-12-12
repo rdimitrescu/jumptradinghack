@@ -110,4 +110,14 @@ int diagnose_set_syscall_totals(const struct diag_syscall_totals *t, size_t n);
 const struct diag_sched_totals *diagnose_sched_totals(void);
 const struct diag_syscall_totals *diagnose_syscall_totals(size_t *n);
 
+/*
+ * DI10 (#58): the observer's own cost over the run (C, --cost, which
+ * --diagnose turns on): its BPF run time and the messages of the same
+ * Samples. Each finding then carries evidence.observer
+ * {ns_per_message, share_of_latency_pct}. messages = 0 clears;
+ * diagnose_start() clears it.
+ */
+void diagnose_set_observer_cost(unsigned long long bpf_run_time_ns,
+				unsigned long long messages);
+
 #endif /* OBSERVER_DIAGNOSE_H */

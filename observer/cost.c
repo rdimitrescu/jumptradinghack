@@ -24,6 +24,7 @@ struct cost_prog {
 static int stats_fd = -1;
 static struct cost_prog progs[COST_MAX_PROGS];
 static int nprogs;
+static __u64 total_run_time_ns, total_messages; /* DI10 (#58) */
 
 int cost_open(void)
 {
@@ -89,6 +90,9 @@ void cost_print_keys(unsigned long long syscalls, unsigned long long messages)
 		run_cnt += dc[i];
 	}
 
+	total_run_time_ns += run_time_ns;
+	total_messages += messages;
+
 	printf(",\"bpf_run_time_ns\":%llu,\"bpf_run_cnt\":%llu",
 	       (unsigned long long)run_time_ns, (unsigned long long)run_cnt);
 	if (syscalls)
@@ -105,9 +109,20 @@ void cost_print_keys(unsigned long long syscalls, unsigned long long messages)
 	printf("}");
 }
 
+int cost_run_totals(unsigned long long *run_time_ns,
+		    unsigned long long *messages)
+{
+	if (stats_fd < 0)
+		return -1;
+	*run_time_ns = total_run_time_ns;
+	*messages = total_messages;
+	return 0;
+}
+
 void cost_close(void)
 {
 	nprogs = 0;
+	total_run_time_ns = total_messages = 0;
 	if (stats_fd >= 0)
 		close(stats_fd);
 	stats_fd = -1;

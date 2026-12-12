@@ -282,6 +282,15 @@ static void give_d_run_totals(void)
 		fprintf(stderr, "--diagnose: no memory for syscall totals\n");
 }
 
+/* DI10 (#58): C's run totals, for evidence.observer. */
+static void give_d_cost(void)
+{
+	unsigned long long ns, messages;
+
+	if (opts.cost && !cost_run_totals(&ns, &messages))
+		diagnose_set_observer_cost(ns, messages);
+}
+
 static long long now_ms(void)
 {
 	struct timespec ts;
@@ -499,6 +508,7 @@ int main(int argc, char **argv)
 		blame_print_rank(); /* B (#10): end of run, after the last Sample */
 	if (blame_on && opts.diagnose) {
 		give_d_run_totals();	 /* DI6 (#54) */
+		give_d_cost();		 /* DI10 (#58) */
 		diagnose_finish(stdout); /* D (#12): after B's ranking */
 	}
 	ret = 0;

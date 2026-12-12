@@ -211,6 +211,7 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 			o->latency = o->breakdown = true;
 			/* DI6 (#54): run totals as D's evidence */
 			o->sched = o->per_syscall = true;
+			o->cost = true; /* DI10 (#58): evidence.observer */
 			break;
 		case OPT_RANK:
 			/* B ranks A3's culprits */

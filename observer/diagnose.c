@@ -60,6 +60,7 @@ void diagnose_start(pid_t target_pid)
 	cg_path[0] = cg_cpu_max[0] = online[0] = 0;
 	diagnose_set_sched_totals(NULL); /* DI6 (#54) */
 	diagnose_set_syscall_totals(NULL, 0);
+	diagnose_set_observer_cost(0, 0); /* DI10 (#58) */
 }
 
 static bool read_line(const char *path, char *buf, size_t len)
@@ -314,6 +315,34 @@ struct run_totals {
 	double wait_us, latency_us, culprits_us;
 };
 
+/* DI10 (#58): C's run totals, from main.c. */
+static unsigned long long obs_run_time_ns, obs_messages;
+
+void diagnose_set_observer_cost(unsigned long long bpf_run_time_ns,
+				unsigned long long messages)
+{
+	obs_run_time_ns = messages ? bpf_run_time_ns : 0;
+	obs_messages = messages;
+}
+
+/*
+ * ,"observer":{...}: BPF ns per message (as the Samples' bpf_ns_per_message,
+ * over the run) and its share of the mean message latency.
+ */
+static void print_observer(FILE *out, double latency_us)
+{
+	double ns, mean_ns;
+
+	if (!obs_messages || !n_msgs)
+		return;
+	ns = (double)obs_run_time_ns / obs_messages;
+	mean_ns = 1000.0 * latency_us / n_msgs;
+	fprintf(out,
+		",\"observer\":{\"ns_per_message\":%.1f,"
+		"\"share_of_latency_pct\":%.3f}",
+		ns, mean_ns > 0 ? 100.0 * ns / mean_ns : 0.0);
+}
+
 /*
  * DI8 (#56): ,"sched":{...} inside evidence, the --sched run totals (DI6) as
  * raw counters. Nothing when no totals were set (no --sched). Every kind gets
@@ -401,6 +430,7 @@ static void print_finding(FILE *out, const struct diag_finding *f,
 		fprintf(out, ",\"culprit_ran_us\":%.3f", culprit_ran_us);
 	print_sched_evidence(out, f->kind);
 	print_breakdown_p99(out, f->p99_before_us, after);
+	print_observer(out, t->latency_us); /* DI10 (#58) */
 	fputs("},\"fix\":", out);
 
 	if (f->kind == DIAG_CPU_CONTENTION &&
@@ -637,6 +667,7 @@ static int find_slow_consumer(FILE *out)
 		best_us);
 	print_sched_evidence(out, DIAG_SLOW_CONSUMER); /* DI8 (#56) */
 	print_breakdown_p99(out, p99_us(), NAN);       /* DI4 (#52) */
+	print_observer(out, latency);		       /* DI10 (#58) */
 	fputs("},\"fix\":", out);
 	/* Advice for a code change, not a command (G refuses to run it). */
 	if (best_us >= 1000)

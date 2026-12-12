@@ -54,7 +54,7 @@ static void test_features_imply(void)
 	/* DI6 (#54): D reads the --sched and --per-syscall run totals */
 	CHECK(parse(ARGC(ARGV("--diagnose", "-p", "7")), d, &o) == CLI_OK);
 	CHECK(o.diagnose && o.rank && o.culprit && o.sched && o.per_syscall &&
-	      !o.cost);
+	      o.cost); /* DI10 (#58): evidence.observer */
 }
 
 static void test_sched(void)

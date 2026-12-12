@@ -22,6 +22,13 @@ void cost_add_object(const struct bpf_object *obj);
  *   "bpf_ns_per_message" (messages > 0), "bpf_progs" (per program).
  */
 void cost_print_keys(unsigned long long syscalls, unsigned long long messages);
+/*
+ * DI10 (#58): run totals since cost_open() up to the last Sample, i.e. the
+ * sums of the Samples' bpf_run_time_ns and of the messages passed to
+ * cost_print_keys(). 0 on success; -1 if the cost keys are off.
+ */
+int cost_run_totals(unsigned long long *run_time_ns,
+		    unsigned long long *messages);
 void cost_close(void);
 
 #endif /* COST_H */

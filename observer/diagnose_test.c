@@ -353,5 +353,41 @@ int main(void)
 		CHECK(finish() == 0);
 	}
 
+	/* DI10 (#58): the observer's cost in each finding, only when set. */
+	diagnose_start(4242);
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(100, 940, 855, 855, 855, 5121, "sh");
+	CHECK(finish() == 1);
+	CHECK(!strstr(out, "\"observer\""));
+	diagnose_set_observer_cost(85000000, 100000); /* 850 ns per message */
+	CHECK(finish() == 1);
+	CHECK(strstr(out, ",\"observer\":{\"ns_per_message\":850.0,"
+			  "\"share_of_latency_pct\":0.090}},\"fix\":"));
+	diagnose_start(4242); /* clears it */
+	diagnose_set_system("/user.slice", "max 100000", "0-7");
+	add(100, 940, 855, 855, 855, 5121, "sh");
+	CHECK(finish() == 1);
+	CHECK(!strstr(out, "\"observer\""));
+
+	/* ... and in a slow_consumer finding (DI7). */
+	{
+		const struct diag_syscall_totals fs[] = {
+			{"fsync", 74, 100, 0, {0, 0, 0, 100, 0}},
+		};
+		struct diag_msg m = {.latency_us = 1000, .queued_us = 990};
+		int i;
+
+		diagnose_start(4242);
+		diagnose_set_system("/user.slice", "max 100000", "0-7");
+		CHECK(diagnose_set_syscall_totals(fs, 1) == 0);
+		for (i = 0; i < 100; i++)
+			diagnose_add(&m);
+		diagnose_set_observer_cost(85000000, 100000);
+		CHECK(finish() == 1);
+		CHECK(strstr(out, "\"finding\":\"slow_consumer\""));
+		CHECK(strstr(out, ",\"observer\":{\"ns_per_message\":850.0,"
+				  "\"share_of_latency_pct\":0.085}},\"fix\":"));
+	}
+
 	return TEST_RESULT("diagnose_test");
 }

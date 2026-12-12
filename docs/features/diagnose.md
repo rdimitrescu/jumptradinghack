@@ -19,7 +19,8 @@ The same JSON line format serves people, CI and agents (G):
 
 Turned on with **`--diagnose`**, which implies `--culprit` (A3), `--rank` (B),
 `--sched` (I05/I06) and `--per-syscall` (I01), so its Samples also carry those
-keys (DI6, #54).
+keys (DI6, #54). It also implies `--cost` (C), so each finding can show the
+observer's own cost (DI10, #58).
 Findings are printed once, **at the end of the run** (Target exit, `-d`, or
 Ctrl-C), after the last Sample and after B's `fix_ranking` line. A run with
 nothing to report prints no finding line. Without `--diagnose` nothing changes:
@@ -48,6 +49,8 @@ on, `blame.c` hands every message to `diagnose_add()`. Filters (`--symbol`,
 | `evidence.sched` | Only when `--sched` ran (always with `--diagnose`): the run totals (DI6) as raw counters, `{"cpu_percent","voluntary","involuntary","migrations"}`. `cpu_percent` = CPU time / wall time from attach to the last Sample. Quota findings add `quota_pct` = `cpu.max` quota / period, in the same unit (% of one CPU). `slow_consumer` adds `voluntary_per_message` = voluntary / messages. See [Scheduler evidence](#scheduler-evidence-di8-56). |
 | `evidence.breakdown_p99_us` | `{"queued","wait_cpu","kernel"}`: A2's breakdown averaged over the messages at or above the p99 (at least one), in µs. The three add up to those messages' average latency (DI4, #52). The same for every finding of a run. |
 | `evidence.explained_pct` | (`expected_p99_us.before` − `after`) / `before` × 100: the share of the p99 this finding's fix removes. `null` whenever `after` is `null` (DI4, #52). |
+| `evidence.observer.ns_per_message` | DI10 (#58): the observer's BPF run time per message over the run: Σ `bpf_run_time_ns` / Σ `messages` of the Samples (C's `bpf_ns_per_message`, over the whole run). Left out if C could not turn on BPF stats. |
+| `evidence.observer.share_of_latency_pct` | `ns_per_message` / mean message latency of the run × 100: µblame's own share of the latency it reports. |
 | `fix` | A command a person can run, except for `slow_consumer`: there it is advice text for a code change, never a command, and G (`tools/agent_loop.py`) refuses it. Contention: `taskset -a -cp <every other online CPU> <pid>` (`-a`: all its threads), one per pid of the group, joined with `; ` (`taskset -a -cp 0-2,4-19 5121; taskset -a -cp 0-2,4-19 5122`). Quota: `echo 'max <period>' > /sys/fs/cgroup/<path>/cpu.max`. `null` if there is no other CPU. |
 | `expected_p99_us.before` | p99 latency of the run (same rank as the Sample's `p99`). |
 | `expected_p99_us.after` | p99 after the fix, computed by D for **every** finding (DI2, #50; `diagnose_p99_without_group()`, `observer/diagnose.h`), at the same rank as `before`. Contention: each message loses its culprit group's run time inside its `wait_cpu` (the group's comm, all its pids); the same model as B, so it equals B's `p99_after_us` for that group. Quota: each message loses the part of its `wait_cpu` no culprit covers (`wait_cpu` − `culprits_ran_us`, the throttled part). A first-order estimate: nothing else takes the freed CPU time, no queueing effects. `null` for `slow_consumer` (DI7: no per-message model of the syscall time yet) and if no p99 can be computed. |
@@ -442,6 +445,65 @@ With DI2 on main, a third run gave `{"queued":191.2,"wait_cpu":1432.2,"kernel":0
 (2 p99 messages averaging 1,624.1 µs, parts 1,624.1 µs) and `"explained_pct":88.2`
 from D's own `after` (1,624 → 191 µs), equal to B's `gain_pct` for the same
 culprit (88.2).
+
+## Observer cost in each finding (DI10, #58)
+
+`--diagnose` turns on `--cost`. `cost.c` adds every Interval's
+`bpf_run_time_ns` and `messages` to run totals, so the totals cover attach up to
+the last Sample, as in DI6. `cost_run_totals()` returns them, and `main.c` hands them
+to D with `diagnose_set_observer_cost()` before `diagnose_finish()`. Every
+finding (all kinds, `slow_consumer` included) ends its `evidence` with
+`"observer":{"ns_per_message":…,"share_of_latency_pct":…}`. The numerator is
+all of the observer's BPF programs on every CPU (syscall hooks of A1/I01, the
+sched hooks of A2/A3/I05), so it is an upper bound on the time µblame adds on
+the message's own path.
+
+Checked on the neighbour scenario: market-data/unix, two `sh` busy loops and
+the consumer all pinned to CPU 9. Other agents' workloads were running on the
+machine at the same time, so latencies are noisy. One Sample per run, so the
+finding's `ns_per_message` must equal the Sample's `bpf_ns_per_message`:
+
+| Run | Sample `bpf_ns_per_message` | `observer.ns_per_message` | `share_of_latency_pct` | `sys_enter` hook runs | p99 µs |
+| --- | --------------------------- | ------------------------- | ---------------------- | --------------------- | ------ |
+| 1 | 3020.5 | 3020.5 | 0.342 | 408 | 896 |
+| 2 (`-i 60s`) | 4271.7 | 4271.7 | 0.189 | 647 | 2269 |
+| 3 (`-i 10ms`, still one Sample) | 10350.4 | 10350.4 | **2.443** | 2671 | 428 |
+| 4 | 3669.2 | 3669.2 | 0.934 | 580 | 411 |
+| 5 | 4948.8 | 4948.8 | 0.092 | 853 | 5392 |
+| 6 | 3633.1 | 3633.1 | 0.110 | 585 | 3345 |
+| 7 | 3761.6 | 3761.6 | 0.108 | 631 | 3515 |
+| 8 | 2047.9 | 2047.9 | 0.133 | 359 | 1545 |
+| 9 (after rebase on DI1/DI7/DI8) | 2672.3 | 2672.3 | 0.576 | not noted | 477 |
+| 10 (after rebase on DI4) | 4115.2 | 4115.2 | 0.110 | not noted | 3733 |
+
+The consumer made 180 syscalls in every run (`syscall_count`). The syscall
+hooks run for every syscall on the machine and drop other pids, so their
+`run_cnt` grows with what other processes do during the run.
+
+Example (run 9, with DI1's `pids` and DI8's `sched` next to it; before DI4, so without `breakdown_p99_us` and `explained_pct`, which now come just before `observer`):
+
+```json
+{"event":"finding","finding":"cpu_contention","target_pid":694448,"cpu":9,
+ "culprit":{"comm":"sh","pid":687922,"pids":[687922]},
+ "evidence":{"messages":100,"messages_affected":100,"avg_wait_cpu_us":376.768,
+             "wait_cpu_share_pct":81.3,"culprit_attributed_pct":100.0,
+             "culprit_ran_us":37676.759,
+             "sched":{"cpu_percent":13.2,"voluntary":2,"involuntary":1,"migrations":1},
+             "observer":{"ns_per_message":2672.3,"share_of_latency_pct":0.576}},
+ "fix":"taskset -a -cp 0-8,10-19 687922",
+ "expected_p99_us":{"before":477.143,"after":148.469},"confidence":"estimate"}
+```
+
+`ns_per_message` equals the Sample's `bpf_ns_per_message` in every run. The
+share is 0.09-0.58 % in 8 of 10 runs. It reached 0.93 % and 2.44 % in the two
+runs with the lowest p99, about 420 µs, where the neighbour delayed the consumer
+least. In run 3 the syscall hooks also ran 2671 times instead of 400-850,
+because other agents' workloads were making syscalls at the same time. Each
+hook run costs about 60 ns, even for a pid it drops. So µblame's own cost is a
+few microseconds per message, while the delays it blames on the neighbour are
+hundreds of microseconds to milliseconds. On a busy machine with short
+latencies, that share can pass 1 %. The finding states this share itself, so a
+reader can judge it.
 
 ## What it shows
 
