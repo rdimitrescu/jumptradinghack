@@ -122,3 +122,33 @@ These were checked with hand-written JSON lines (the D keys from #52, #53, #55-#
 are not all on `main` yet) piped into `tools/tui.py --once`; the recorded runs in
 `results/scenarios/` render the same Diagnosis panel as before, and only the verdict
 line changes (`live →` / `µblame ▲`).
+
+## The agent loop in the TUI (`tools/agent_loop.py --tui`)
+
+Both µblame runs stream into the TUI live (`--all`, the same features `--tui` turns on).
+Between the two runs a frame shows the agent's proposal and the allowlist decision. The
+loop prints these as an `{"event":"agent_proposal","agent","finding","fix","allowed","decision"}`
+line, which only the TUI reads. The last frame is the rerun, with the **Agent loop** panel in
+place of Diagnosis. It reads from the `fix_verdict` line: the fix (one `taskset … <pid>` line with the
+pids when the fix has one command per pid), `allowlist ✓`, pids `also_moved` outside the
+estimate, the verdict (`FIXED`, `NOT FIXED`, or whatever verdict the line carries) with the gain,
+`findings_left`, and p99 before / predicted / measured as bars. Each frame stays until `q`.
+Without a terminal each frame is printed once. Because the panel only needs `fix_verdict`, a
+recorded transcript replays it: `tools/tui.py verdict.jsonl --once`.
+
+Real run (CPU 7, two busy loops, concurrent with other workers' runs), final frame:
+
+```text
+┌─  Agent loop · the agent acts, µblame judges  ──────────────────────────────┐
+│ AGENT scripted proposes, for ▲ cpu_contention                               │
+│   $ taskset -a -cp 0-6,8-19 653226                                          │
+│   allowlist ✓ on the allowlist, applied  (+ 653227, not estimated)          │
+│    FIXED   p99 −97%   no findings left                                      │
+│   p99 before    3.55ms  ████████████████████████████                        │
+│   predicted    191.0µs  ██                                                  │
+│   measured     110.9µs  █                                                   │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+The agent is the scripted one until `--agent` (#60) lands; the panel then shows the
+`agent` key if the lines carry it.

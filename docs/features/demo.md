@@ -23,8 +23,8 @@ when it is built; otherwise the scripted agent).
 | 1. Clean | market-data/unix, consumer pinned to `$CPU` | `µblame no findings: nothing to fix` |
 | 2. Noisy neighbour | two busy loops (`taskset -c $CPU sh -c 'while :; do :; done'`) on the consumer's CPU | `cpu_contention`: culprit `sh`, `$ taskset …` fix, p99 before → after |
 | 3. CPU quota | consumer in a `systemd-run --user --scope -p CPUQuota=$QUOTA` (default 1 %) | `cpu_quota_throttling`: the cgroup, its quota, the `cpu.max` fix |
-| 4. fsync | io-intensive/unix, no interference | `slow_consumer` naming `fsync` once #55 is on `main`; until then no finding |
-| 5. The loop | `tools/agent_loop.py --cpu $CPU` | the agent's fix, the rerun, FIXED / NOT FIXED |
+| 4. fsync | io-intensive/unix, no interference | `slow_consumer` naming `fsync` (#55), its fix shown as advice, not a command |
+| 5. The loop | `tools/agent_loop.py --cpu $CPU --tui` (busy loops when stress-ng is missing) | both runs in the TUI, the agent's proposal and allowlist decision, then p99 before / predicted / measured and FIXED / NOT FIXED |
 
 The steps launch the workloads themselves (producer first, from the variant directory),
 so they don't need stress-ng and they don't write to `results/`. The neighbour is a pair of
@@ -37,11 +37,16 @@ about 1 run in 3 is not throttled (measured: 1 % gave p99 53 ms, 99 ms, 0.2 ms; 
 
 **Plan B, offline.** Each step's JSON lines are saved in `$OUT/<step>.jsonl` (default
 `~/.cache/ublame-demo`; `1-clean`, `2-neighbour`, `3-quota`, `4-fsync`, and `5-loop` for
-the loop's `fix_verdict` line). `tools/tui.py $OUT/2-neighbour.jsonl --replay` replays
+the loop's `fix_verdict` line, which replays the before/after panel; `--auto` only). `tools/tui.py $OUT/2-neighbour.jsonl --replay` replays
 the frames without root or workloads; `--once` prints the final frame.
 
 Each step is the observer's `--all` output piped through `tee` into `tools/tui.py`.
 That is what `--tui` does, but `--tui` and `-o` are exclusive, and the pipe keeps a copy.
+
+Checked with `CPU=7 demo/demo.sh --auto` (concurrent with other workers' runs on the
+same machine): clean → no findings; neighbour → `cpu_contention` (`sh`); quota →
+`cpu_quota_throttling`; fsync → `slow_consumer` (`fsync`, 1.01 per message, p99 131 ms);
+loop → FIXED, p99 4.61 ms → 166 µs (estimate 1.16 ms). No step skipped.
 
 ## Final run: `demo/final-run.sh`
 

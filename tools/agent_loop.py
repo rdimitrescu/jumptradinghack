@@ -14,12 +14,18 @@
 4. Run again and check: did p99 drop as D estimated?
 5. Print a verdict, also as one JSON line ({"event":"fix_verdict",...}) for CI.
 
+--tui (DI13 #61): both runs stream into tools/tui.py; between them a frame shows
+the agent's proposal and the allowlist decision ({"event":"agent_proposal",...});
+the last frame is the before/after panel, drawn from the fix_verdict line. Each
+frame stays until q (without a terminal: printed once). The neighbour is
+stress-ng when it is installed, else pinned busy loops (`sh`).
+
 The agent here is deliberately a small script: any agent (an LLM included) gets
 the same input, the finding line, and is judged by the same rerun.
 
 Usage:
-    tools/agent_loop.py [--cpu N] [--workload market-data|io-intensive] [--ipc unix|net]
-Needs: bazel-built observer and workloads, stress-ng, the sudoers rule.
+    tools/agent_loop.py [--cpu N] [--workload market-data|io-intensive] [--ipc unix|net] [--tui]
+Needs: bazel-built observer and workloads, the sudoers rule (stress-ng optional).
 """
 
 import argparse
@@ -27,6 +33,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -35,6 +42,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "bazel-bin")
 OBSERVER = os.path.join(BIN, "observer", "observer")
+TUI = os.path.join(ROOT, "tools", "tui.py")
 PREFIX = {"market-data": "md", "io-intensive": "io"}
 DIRS = {"unix": "unix-sock", "net": "net-sock"}
 
@@ -52,18 +60,61 @@ def fmt_us(us):
     return f"{us / 1e3:.2f} ms" if us >= 1e3 else f"{us:.0f} µs"
 
 
-def run_once(args):
-    """One observed run of the consumer pinned to args.cpu; returns (p99, findings, ranking)."""
+class Tui:
+    """tools/tui.py fed line by line. Live in a terminal (stays until q); otherwise
+    the lines are collected and the final frame is printed once."""
+
+    def __init__(self, live):
+        self.live = live
+        self.lines = []
+        self.proc = subprocess.Popen([sys.executable, TUI], stdin=subprocess.PIPE, text=True) if live else None
+
+    def feed(self, line):
+        self.lines.append(line)
+        if self.proc:
+            try:
+                self.proc.stdin.write(line + "\n")
+                self.proc.stdin.flush()
+            except BrokenPipeError:  # q pressed before the run ended
+                self.proc = None
+
+    def close(self):
+        if self.proc:
+            self.proc.stdin.close()
+            self.proc.wait()
+        elif not self.live:
+            subprocess.run([sys.executable, TUI, "--once"], input="\n".join(self.lines) + "\n", text=True,
+                           env={**os.environ, "COLUMNS": os.environ.get("COLUMNS", "160")})
+
+
+def frame(lines, live):
+    t = Tui(live)
+    for line in lines:
+        t.feed(line)
+    t.close()
+
+
+def run_once(args, tui=None):
+    """One observed run of the consumer pinned to args.cpu; returns (p99, findings, ranking, lines).
+    With tui, the run's JSON lines stream into it as they come."""
     wdir = os.path.join(ROOT, args.workload, DIRS[args.ipc])
     pre = f"{PREFIX[args.workload]}-{args.ipc}"
     producer = subprocess.Popen([os.path.join(BIN, args.workload, f"{pre}-producer")],
                                 cwd=wdir, stdout=subprocess.DEVNULL)
     time.sleep(0.5)
     try:
-        out = subprocess.run(
-            ["sudo", "-n", OBSERVER, "--diagnose", "-q", "--",
+        # --tui wants every feature, as `ublame --tui` would show
+        obs = subprocess.Popen(
+            ["sudo", "-n", OBSERVER, "--all" if tui else "--diagnose", "-q", "--",
              "taskset", "-c", str(args.cpu), os.path.join(BIN, args.workload, f"{pre}-consumer")],
-            cwd=wdir, capture_output=True, text=True, timeout=300).stdout
+            cwd=wdir, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        lines = []
+        for line in obs.stdout:
+            lines.append(line.rstrip("\n"))
+            if tui:
+                tui.feed(lines[-1])
+        obs.wait(timeout=300)
+        out = "\n".join(lines)
     finally:
         producer.kill()
         producer.wait()
@@ -81,7 +132,7 @@ def run_once(args):
             p99 = d["message_latency_us"]["p99"]  # last Sample of the run
     if ranking and ranking.get("p99_us"):
         p99 = ranking["p99_us"]  # whole-run p99
-    return p99, findings, ranking
+    return p99, findings, ranking, lines
 
 
 def owned_by_me(pid):
@@ -162,6 +213,12 @@ def refuse_advice(finding):
     return True
 
 
+def proposal(finding, allowed, decision):
+    """The agent's proposal and the allowlist decision, as a JSON line for the TUI."""
+    return json.dumps({"event": "agent_proposal", "agent": "scripted", "finding": finding.get("finding"),
+                       "fix": finding.get("fix"), "allowed": allowed, "decision": decision})
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--cpu", type=int, default=os.cpu_count() - 1)
@@ -169,20 +226,29 @@ def main():
     ap.add_argument("--ipc", choices=sorted(DIRS), default="unix")
     ap.add_argument("--neighbours", type=int, default=2)
     ap.add_argument("--tries", type=int, default=3, help="runs to get a finding before giving up")
+    ap.add_argument("--tui", action="store_true", help="show both runs, the proposal and the verdict in tools/tui.py")
     args = ap.parse_args()
+    live = args.tui and sys.stdout.isatty()
 
-    say("setup", f"noisy neighbour: stress-ng --cpu {args.neighbours} on CPU {args.cpu}; "
-                 f"consumer pinned to CPU {args.cpu}", "2")
-    stress = subprocess.Popen(["stress-ng", "--cpu", str(args.neighbours), "--taskset", str(args.cpu),
-                               "--timeout", "300s", "--quiet"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              start_new_session=True)
+    if shutil.which("stress-ng"):
+        cmd = ["stress-ng", "--cpu", str(args.neighbours), "--taskset", str(args.cpu), "--timeout", "300s", "--quiet"]
+        what = f"stress-ng --cpu {args.neighbours}"
+    else:  # pinned busy loops, one session: the shell and its subshells, all `sh`
+        loops = "(while :; do :; done) & " * (args.neighbours - 1) + "while :; do :; done"
+        cmd = ["taskset", "-c", str(args.cpu), "sh", "-c", loops]
+        what = f"{args.neighbours} busy loops (sh)"
+    say("setup", f"noisy neighbour: {what} on CPU {args.cpu}; consumer pinned to CPU {args.cpu}", "2")
+    stress = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     time.sleep(1)
     try:
         finding, before = None, None
         for i in range(args.tries):
             say("µblame", f"run {i + 1}: observing the consumer…", "36")
-            before, findings, _ = run_once(args)
+            tui = Tui(live) if args.tui else None
+            before, findings, _, run1 = run_once(args, tui)
             finding = next((f for f in findings if f.get("fix")), None)
+            if tui:
+                tui.close()
             if finding:
                 break
             say("µblame", f"p99 {fmt_us(before)}, no finding this time; retrying", "2")
@@ -191,6 +257,8 @@ def main():
             return 2
 
         if refuse_advice(finding):
+            if args.tui:
+                frame(run1 + [proposal(finding, False, "advice for a code change, not on the allowlist")], live)
             return 2
         exp = finding.get("expected_p99_us") or {}
         c = finding.get("culprit") or {}
@@ -208,12 +276,18 @@ def main():
         also_moved = []
         if applied and finding["finding"] == "cpu_contention":
             also_moved = move_same_comm(os.getsid(stress.pid), finding)
+        if args.tui:
+            frame(run1 + [proposal(finding, applied, "on the allowlist, applied" if applied else
+                                   "refused: not on the allowlist or not the user's")], live)
         if not applied:
             return 2
 
         time.sleep(0.5)
         say("µblame", "rerun after the fix…", "36")
-        after, after_findings, _ = run_once(args)
+        tui = Tui(live) if args.tui else None
+        after, after_findings, _, run2 = run_once(args, tui)
+        if tui:
+            tui.close()
         target = exp.get("after")
         ok = after is not None and before is not None and (
             (target is not None and after <= target * 1.2) or after <= before * 0.8)
@@ -224,10 +298,13 @@ def main():
                        f"µblame estimated {fmt_us(target)}", colour)
         left = [f["finding"] for f in after_findings]
         say("verdict", "no findings left" if not left else f"findings left: {', '.join(left)}", colour)
-        print(json.dumps({"event": "fix_verdict", "finding": finding["finding"], "fix": finding["fix"],
-                          "p99_before_us": before, "p99_estimated_us": target, "p99_after_us": after,
-                          "gain_pct": round(gain, 1), "verdict": verdict, "findings_left": left,
-                          "also_moved": also_moved}))
+        line = json.dumps({"event": "fix_verdict", "finding": finding["finding"], "fix": finding["fix"],
+                           "p99_before_us": before, "p99_estimated_us": target, "p99_after_us": after,
+                           "gain_pct": round(gain, 1), "verdict": verdict, "findings_left": left,
+                           "also_moved": also_moved})
+        print(line, flush=True)
+        if args.tui:  # the last frame: the rerun, with the before/after panel
+            frame(run2 + [proposal(finding, True, "on the allowlist, applied"), line], live)
         return 0 if ok else 1
     finally:
         os.killpg(stress.pid, signal.SIGTERM)

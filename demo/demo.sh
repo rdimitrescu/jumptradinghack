@@ -164,13 +164,15 @@ observe 4-fsync io-intensive - # slow_consumer (#55): deterministic, no retry
 step "5. The loop: an agent applies the fix, µblame checks it" \
 	"The agent only gets the finding line and may only run allowlisted fixes." \
 	"µblame reruns the same workload and judges: did p99 drop as estimated?"
-loop=(tools/agent_loop.py --cpu "$cpu")
-if tools/agent_loop.py --help 2>/dev/null | grep -q -- '--tui' && ! $auto; then
-	loop+=(--tui)
+# --tui: both runs, the proposal and the before/after panel in the TUI. Live, it
+# needs the terminal itself (no tee); --auto prints the frames and keeps them.
+if $auto; then
+	tools/agent_loop.py --cpu "$cpu" --tui | tee "$out/5-loop.txt" || true
+	grep '"event": *"fix_verdict"' "$out/5-loop.txt" >"$out/5-loop.jsonl" || true # the before/after panel
+	printf '  saved: %s\n' "$out/5-loop.jsonl"
+else
+	tools/agent_loop.py --cpu "$cpu" --tui || true
 fi
-"${loop[@]}" | tee "$out/5-loop.txt" || true
-grep '"event": *"fix_verdict"' "$out/5-loop.txt" >"$out/5-loop.jsonl" || true
-printf '  saved: %s\n' "$out/5-loop.jsonl"
 
 printf '\n  replay offline: tools/tui.py %s/<step>.jsonl --replay\n' "$out"
 printf '\n\033[1;42m µblame: why each message was slow, what to fix first, at a cost it measures itself. \033[0m\n'

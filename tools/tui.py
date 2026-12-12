@@ -101,6 +101,8 @@ class State:
         self.syscalls = 0
         self.findings = []
         self.ranking = None
+        self.proposal = None  # tools/agent_loop.py --tui: the agent's fix and the allowlist decision
+        self.verdict = None  # tools/agent_loop.py: fix_verdict, the rerun's judgement
         self.pid = None
         self.done = False
         self.paused = False
@@ -118,6 +120,10 @@ class State:
                     self.findings.append(d)
             elif ev == "fix_ranking":
                 self.ranking = d
+            elif ev == "agent_proposal":
+                self.proposal = d
+            elif ev == "fix_verdict":
+                self.verdict = d
             elif ev is None:
                 self.samples += 1
                 self.last_sample = d
@@ -600,7 +606,8 @@ def diagnosis_panel(s):
         cross = []  # second, independent measurements (#56, #58)
         sched = ev.get("sched") or {}
         if sched:
-            short = {"cpu_percent": "cpu %", "voluntary": "vol", "involuntary": "invol", "migrations": "migr"}
+            short = {"cpu_percent": "cpu %", "voluntary": "vol", "involuntary": "invol", "migrations": "migr",
+                     "voluntary_per_message": "vol/msg"}
             cross.append("sched " + " ".join(
                 f"{short.get(k, k.replace('_', ' '))} {v:g}" if isinstance(v, (int, float)) else f"{k} {v}"
                 for k, v in sched.items()))
@@ -643,6 +650,56 @@ def diagnosis_panel(s):
         out = [Text("findings (--diagnose) and the fix ranking (--rank)\nland here; --tui turns them on",
                     style=TH["dim"])]
     return panel(Group(*out), "Diagnosis & fixes")
+
+
+def loop_panel(s):
+    """The agent loop (tools/agent_loop.py --tui): what the agent proposed, the allowlist
+    decision, then p99 before / predicted / measured and the verdict, all from its JSON lines."""
+    t = Text()
+    p, v = s.proposal or {}, s.verdict or {}
+    t.append("AGENT ", style=TH["dim"])
+    t.append(p.get("agent") or v.get("agent") or "scripted", style=f"bold {TH['accent']}")
+    t.append(" proposes, for ", style=TH["dim"])
+    t.append(f"▲ {p.get('finding') or v.get('finding', '?')}", style=f"bold {TH['accent']}")
+    cmds = [c for c in (p.get("fix") or v.get("fix") or "").split("; ") if c]
+    heads = {c.rsplit(" ", 1)[0] for c in cmds}
+    if len(cmds) > 1 and len(heads) == 1 and all(c.rsplit(" ", 1)[-1].isdigit() for c in cmds):
+        # one taskset per pid (#49): one line, the pids after it
+        cmds = [f"{heads.pop()} <pid>   pids {', '.join(c.rsplit(' ', 1)[1] for c in cmds)}"]
+    for cmd in cmds:
+        t.append("\n  $ ", style=TH["dim"])
+        t.append(cmd, style=f"bold {TH['fg']}")
+    allowed = p.get("allowed", True if v else None)
+    if allowed is not None:
+        t.append("\n  allowlist ", style=TH["dim"])
+        t.append("✓ " if allowed else "✗ ", style=TH["good"] if allowed else TH["bad"])
+        t.append(p.get("decision") or "applied", style=TH["good"] if allowed else TH["bad"])
+    if v.get("also_moved"):
+        t.append(f"  (+ {', '.join(map(str, v['also_moved']))}, not estimated)", style=TH["dim"])
+    if not v:
+        t.append("\n\n  rerun after the fix: µblame judges next", style=TH["dim"])
+        return panel(t, "Agent loop · the agent acts, µblame judges")
+    verdict = v.get("verdict", "?")
+    good = verdict == "FIXED"
+    t.append("\n  ")
+    t.append(f" {verdict} ", style=f"bold {TH['bg']} on {TH['good'] if good else TH['bad']}")
+    if v.get("gain_pct") is not None:
+        t.append(f"  p99 −{v['gain_pct']:.0f}%", style=f"bold {TH['good'] if good else TH['fg']}")
+    left = v.get("findings_left")
+    if left is not None:
+        t.append("   no findings left" if not left else f"   findings left: {', '.join(left)}", style=TH["dim"])
+    rows = [("p99 before", v.get("p99_before_us"), TH["bad"]),
+            ("predicted", v.get("p99_estimated_us"), TH["accent"]),
+            ("measured", v.get("p99_after_us"), TH["good"])]
+    top = max((x for _, x, _ in rows if x), default=1) or 1
+    for name, x, st in rows:
+        t.append(f"\n  {name:<11}", style=TH["dim"])
+        t.append(f"{fmt_us(x):>9}  ", style=f"bold {st}")
+        if x:
+            t.append("█" * max(1, round(x / top * 28)), style=st)
+        elif name == "predicted":
+            t.append("not estimated", style=TH["dim"])
+    return panel(t, "Agent loop · the agent acts, µblame judges")
 
 
 def footer(s):
@@ -694,9 +751,10 @@ def render(s):
                           Layout(culprit_panel(s), ratio=2))
             bot = Layout(name="bot")
             # D's richer findings (#53 on) need the room more than the slowest messages do
-            wide = any("impact" in e for e in s.findings)
+            loop = s.proposal is not None or s.verdict is not None
+            wide = loop or any("impact" in e for e in s.findings)
             bot.split_row(Layout(slowest_panel(s, rows=8), ratio=1 if wide else 3),
-                          Layout(diagnosis_panel(s), ratio=1 if wide else 2))
+                          Layout(loop_panel(s) if loop else diagnosis_panel(s), ratio=1 if wide else 2))
             bodies = [top, mid, bot]
         lay.split_column(Layout(header(s), size=1), *bodies, Layout(footer(s), size=1))
         return Panel(lay, box=box.SIMPLE, padding=0, style=f"on {TH['bg']}")
