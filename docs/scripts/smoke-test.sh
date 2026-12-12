@@ -5,7 +5,9 @@
 # Usage: docs/scripts/smoke-test.sh
 #
 # Runs `observer -- md-unix-consumer` (launch mode) with the market-data unix
-# producer started first, like `./run.sh market-data unix consumer`, and checks:
+# producer started first, like `./run.sh market-data unix consumer`, then once
+# more with `--latency --breakdown` (A1 event lines interleaved with Samples,
+# #48), and checks for each run:
 #   - the observer exits 0
 #   - it prints at least one line on stdout
 #   - every line is a JSON object
@@ -61,33 +63,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The workloads open their input files relative to the variant directory.
-cd "$root/market-data/unix-sock"
-
-echo "== start producer"
-"$producer" >"$tmp/producer.log" 2>&1 &
-pids+=("$!")
-sleep 0.5 # the producer must be listening before the consumer connects
-
-echo "== observer -- md-unix-consumer"
-status=0
-timeout 60 "${sudo[@]}" "$observer" -- "$consumer" >"$tmp/out.json" 2>"$tmp/observer.log" ||
-	status=$?
-
-echo "-- observer stderr:"
-sed 's/^/   /' "$tmp/observer.log"
-echo "-- observer stdout:"
-sed 's/^/   /' "$tmp/out.json"
-
-[ "$status" -ne 124 ] || fail "observer did not finish within 60 s"
-if [ "$status" -ne 0 ]; then
-	[ ${#sudo[@]} -gt 0 ] && grep -qiE "password|authentication" "$tmp/observer.log" &&
-		fail "'sudo -n $observer' was refused: passwordless sudo does not cover this path (run as root or add a sudoers rule)"
-	fail "observer exited with status $status (see stderr above)"
-fi
-
-echo "== check output"
-python3 - "$tmp/out.json" <<'EOF' || fail "output check failed (see above)"
+# The output check, shared by both runs.
+cat >"$tmp/check.py" <<'EOF'
 import json, sys
 
 INT_KEYS = ["timestamp", "pid", "syscall_count", "syscall_errors",
@@ -129,5 +106,46 @@ if total <= 0:
     sys.exit(f"total syscall_count is {total}, expected > 0")
 print(f"{samples} sample(s), {events} event line(s), total syscall_count = {total}")
 EOF
+
+# observe [observer flags...]: starts a fresh producer (it serves one
+# consumer), runs `observer [flags] -- md-unix-consumer` and checks the output.
+observe() {
+	local label="observer${*:+ $*} -- md-unix-consumer" status=0 producer_pid
+
+	# The workloads open their input files relative to the variant directory.
+	cd "$root/market-data/unix-sock"
+
+	echo "== start producer"
+	"$producer" >"$tmp/producer.log" 2>&1 &
+	producer_pid=$!
+	pids+=("$producer_pid")
+	sleep 0.5 # the producer must be listening before the consumer connects
+
+	echo "== $label"
+	timeout 60 "${sudo[@]}" "$observer" "$@" -- "$consumer" >"$tmp/out.json" 2>"$tmp/observer.log" ||
+		status=$?
+
+	echo "-- observer stderr:"
+	sed 's/^/   /' "$tmp/observer.log"
+	echo "-- observer stdout ($(wc -l <"$tmp/out.json") lines, first 40):"
+	head -n 40 "$tmp/out.json" | sed 's/^/   /'
+
+	[ "$status" -ne 124 ] || fail "$label did not finish within 60 s"
+	if [ "$status" -ne 0 ]; then
+		[ ${#sudo[@]} -gt 0 ] && grep -qiE "password|authentication" "$tmp/observer.log" &&
+			fail "'sudo -n $observer' was refused: passwordless sudo does not cover this path (run as root or add a sudoers rule)"
+		fail "$label exited with status $status (see stderr above)"
+	fi
+
+	echo "== check output"
+	python3 "$tmp/check.py" "$tmp/out.json" || fail "$label: output check failed (see above)"
+
+	kill "$producer_pid" 2>/dev/null || true
+	wait "$producer_pid" 2>/dev/null || true
+}
+
+observe
+# A1 per-message event lines must never split a Sample line (#48).
+observe --latency --breakdown
 
 echo "SMOKE TEST PASSED"
