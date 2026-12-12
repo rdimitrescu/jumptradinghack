@@ -12,7 +12,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Several agents push to main back to back: keep every commit's result on
+  # main (so a red run points at the commit that broke it), cancel elsewhere.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build-and-lint:
