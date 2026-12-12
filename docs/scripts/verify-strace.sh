@@ -3,7 +3,9 @@
 # consumer process. Writes docs/verification/{observer.json,observer.log,
 # strace.txt} and prints both totals.
 #
-# Run as your normal user (NOT with sudo); it asks for sudo once.
+# Run as your normal user (NOT with sudo); the observer and strace run through
+# `sudo -n` (never prompts: needs the passwordless sudoers rule from
+# docs/WORKFLOW.md, which covers both).
 #
 # Uses io-intensive/unix (about 11 s long): market-data finishes in a few
 # milliseconds, before either tool can attach.
@@ -17,7 +19,17 @@ out=$root/docs/verification
 mkdir -p "$out"
 
 (cd "$root" && bazel build //... >/dev/null)
-sudo -v
+# The observer runs as root through `sudo -n` (never prompts): without a
+# passwordless sudoers rule for it, fail now with a clear message.
+need_sudo_rule() {
+	[ "$(id -u)" -eq 0 ] && return 0
+	sudo -n "$1" --help >/dev/null 2>&1 && return 0
+	echo "error: 'sudo -n $1' is refused (it would ask for a password)." >&2
+	echo "Run as root, or add the sudoers rule from docs/WORKFLOW.md (\"Running the observer\")." >&2
+	exit 1
+}
+need_sudo_rule "$bin/observer/observer"
+need_sudo_rule strace
 
 pids=()
 cleanup() {
@@ -35,7 +47,7 @@ consumer=$!
 pids+=("$consumer")
 
 # shellcheck disable=SC2024 # the redirect is ours on purpose: user-owned file
-sudo "$bin/observer/observer" "$consumer" >"$out/observer.json" \
+sudo -n "$bin/observer/observer" "$consumer" >"$out/observer.json" \
 	2>"$out/observer.log" &
 pids+=("$!")
 
@@ -46,7 +58,7 @@ for _ in $(seq 50); do
 	sleep 0.1
 done
 
-sudo strace -c -f -p "$consumer" -o "$out/strace.txt" &
+sudo -n strace -c -f -p "$consumer" -o "$out/strace.txt" &
 pids+=("$!")
 
 wait "${pids[@]}" 2>/dev/null || true

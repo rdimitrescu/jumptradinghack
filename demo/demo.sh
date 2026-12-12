@@ -26,6 +26,16 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 bazel build //... >/dev/null 2>&1
 observer=$root/bazel-bin/observer/observer
+# The observer runs as root through `sudo -n` (never prompts): without a
+# passwordless sudoers rule for it, fail now with a clear message.
+need_sudo_rule() {
+	[ "$(id -u)" -eq 0 ] && return 0
+	sudo -n "$1" --help >/dev/null 2>&1 && return 0
+	echo "error: 'sudo -n $1' is refused (it would ask for a password)." >&2
+	echo "Run as root, or add the sudoers rule from docs/WORKFLOW.md (\"Running the observer\")." >&2
+	exit 1
+}
+need_sudo_rule "$observer"
 cols=${COLUMNS:-130}
 
 step() {

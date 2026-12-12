@@ -76,6 +76,11 @@ its own Bazel output path, created once by the person running the agent:
 The rule lets anyone who can rebuild the observer run code as root without a
 password, which is why it is temporary.
 
+Every script (`run.sh`, `scenarios/run.sh`, `demo/demo.sh`, `docs/scripts/*.sh`)
+calls the observer (and strace) through `sudo -n`, or directly when run as root.
+`sudo -n` never prompts: without the rule a script stops at once with
+`error: 'sudo -n .../observer' is refused` and points here (#41).
+
 ## Rules every feature follows
 
 - The required Sample keys never change, and their order stays the same.

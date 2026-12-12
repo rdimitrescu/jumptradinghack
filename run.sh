@@ -45,14 +45,21 @@ launch | attach) ;;
 *) usage ;;
 esac
 
-sudo=sudo
-[ "$(id -u)" -eq 0 ] && sudo=
+# As root the observer runs directly, otherwise through `sudo -n`: it never
+# prompts, so a missing sudoers rule fails fast with a clear message.
+sudo=()
+[ "$(id -u)" -eq 0 ] || sudo=(sudo -n)
 
 root=$(cd "$(dirname "$0")" && pwd)
 cd "$root"
 bazel build //... >/dev/null
 
 bin=$root/bazel-bin
+if [ ${#sudo[@]} -gt 0 ] && ! sudo -n "$bin/observer/observer" --help >/dev/null 2>&1; then
+	echo "error: 'sudo -n $bin/observer/observer' is refused (it would ask for a password)." >&2
+	echo "Run as root (sudo $0 $*), or add the passwordless sudoers rule from docs/WORKFLOW.md." >&2
+	exit 1
+fi
 out=$root/results/$workload-$ipc-$role.json
 mkdir -p "$root/results"
 
@@ -82,7 +89,7 @@ if [ "$mode" = attach ]; then
 	target=$producer
 	[ "$role" = consumer ] && target=$consumer
 
-	$sudo "$bin/observer/observer" "$target" >"$out" &
+	"${sudo[@]}" "$bin/observer/observer" "$target" >"$out" &
 	pids+=("$!")
 
 	wait "$consumer" "$producer" || true
@@ -91,7 +98,7 @@ else
 	# programs are attached; it prints "Watching PID" at that point.
 	log=$(mktemp)
 	observe() {
-		$sudo "$bin/observer/observer" -- "$1" >"$out" 2>"$log" &
+		"${sudo[@]}" "$bin/observer/observer" -- "$1" >"$out" 2>"$log" &
 		observer=$!
 		pids+=("$observer")
 		until grep -q "Watching PID" "$log"; do
