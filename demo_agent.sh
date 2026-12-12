@@ -41,7 +41,6 @@ if [ "${1:-}" = --tui-only ]; then
 	exit 0
 fi
 
-command -v stress-ng >/dev/null || { echo "stress-ng is not installed: sudo apt install -y stress-ng" >&2; exit 1; }
 command -v taskset >/dev/null || { echo "taskset is missing (package util-linux)" >&2; exit 1; }
 bazel build //... >/dev/null 2>&1 || { echo "build failed: run bazel build //..." >&2; exit 1; }
 OBS=$ROOT/bazel-bin/observer/observer
@@ -91,8 +90,17 @@ spin() { # message: shown while µblame runs
 
 # ─────────────────────────────────────────────────────────────── STEP 1
 banner "1 · THE PROBLEM   a noisy neighbour shares the consumer's CPU $CPU" "$R"
-echo "  stress-ng (${NEIGHBOURS:-4} processes) burns CPU $CPU; the market-data consumer runs on the same core."
-setsid stress-ng --cpu "${NEIGHBOURS:-4}" --taskset "$CPU" --timeout 300s --quiet >/dev/null 2>&1 &
+echo "  ${NEIGHBOURS:-4} busy processes (the noisy neighbour) burn CPU $CPU; the market-data consumer runs on the same core."
+if [ "$(nproc)" -lt 2 ]; then
+	echo "  This machine has one CPU: there is no other core to move the neighbour to." >&2
+	exit 1
+fi
+if command -v stress-ng >/dev/null && [ -z "${NO_STRESS_NG:-}" ]; then
+	setsid stress-ng --cpu "${NEIGHBOURS:-4}" --taskset "$CPU" --timeout 300s --quiet >/dev/null 2>&1 &
+else
+	# no stress-ng: the same noisy neighbour from plain shell busy loops (works on any Linux)
+	setsid sh -c 'n=$1; c=$2; i=0; while [ "$i" -lt "$n" ]; do taskset -c "$c" sh -c "while :; do :; done" & i=$((i + 1)); done; sleep 300' sh "${NEIGHBOURS:-4}" "$CPU" >/dev/null 2>&1 &
+fi
 stress_pid=$!
 sleep 1
 spin "is watching the consumer…"
@@ -123,7 +131,7 @@ for pid in $(pgrep -s "$stress_pid"); do
 	printf "  ${Y}agent \$${N} ${B}taskset -a -cp 0-%d %s${N}\n" $((CPU - 1)) "$pid"
 	taskset -a -cp "0-$((CPU - 1))" "$pid" >/dev/null
 done
-printf "  ${G}✓ stress-ng moved off CPU %s${N}\n" "$CPU"
+printf "  ${G}✓ the noisy neighbour moved off CPU %s${N}\n" "$CPU"
 pause "to let µblame check the fix"
 
 # ─────────────────────────────────────────────────────────────── STEP 3
