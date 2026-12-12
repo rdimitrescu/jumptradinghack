@@ -4,6 +4,7 @@
 #      the agent applies the fix -> µblame reruns and verifies it (~5 s)
 #   2. the TUI replaying the recorded noisy-neighbour run, slowed down (press q to quit)
 #   SPEED=0.0005 ./demo.sh   slower replay
+#   3. the TUI replaying io-intensive in real time: the slow consumer (one fsync per message)
 #   ./demo.sh --tui-only   skips step 1 (no root, no stress-ng needed)
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -25,4 +26,12 @@ if [ "${1:-}" != --tui-only ]; then
 	read -r _ </dev/tty || true
 fi
 # The run lasted a few ms; replay it 1000x slower so the latency lines build up live.
-exec python3 tools/tui.py "$rec" --replay --speed "${SPEED:-0.001}"
+python3 tools/tui.py "$rec" --replay --speed "${SPEED:-0.001}"
+
+io=results-final/scenarios/diagnose-io-intensive-unix.json
+if [ -f "$io" ]; then
+	printf "\n== 3. press Enter for io-intensive: 10,000 messages queued behind one fsync each (q quits) "
+	read -r _ </dev/tty || true
+	# real time (~6 s): the latency saw-tooths as the socket buffer fills and drains
+	python3 tools/tui.py "$io" --replay --speed 1
+fi
