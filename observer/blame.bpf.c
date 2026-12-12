@@ -1,5 +1,5 @@
 /*
- * A1: per-message latency, measured in the kernel with no change to the
+ * A1: per-message latency (A2 breakdown, A3 culprit below), measured in the kernel with no change to the
  * application. On entry to read/recvfrom/readv we remember the user buffer;
  * on exit we read the packets the call returned, take the producer's
  * CLOCK_MONOTONIC timestamp from each one and emit an event per message.
@@ -21,6 +21,8 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
 #define MAX_PLAUSIBLE_NS (60ULL * NSEC_PER_SEC)
 
 const volatile __u32 target_tgid;
+/* A3 enable point: set by blame.c before load. */
+const volatile bool culprit_enabled = true;
 
 struct pending_read {
 	__u64 ptr; /* buffer, or iovec array for readv */
@@ -58,7 +60,34 @@ struct runq {
 	__u32 n;    /* valid slots, <= BLAME_RUNQ_HIST */
 	__u64 start[BLAME_RUNQ_HIST];
 	__u64 end[BLAME_RUNQ_HIST];
+	/* A3: top task on the consumer's CPU during each interval. */
+	struct culprit cul[BLAME_RUNQ_HIST];
+	__u64 cul_total[BLAME_RUNQ_HIST]; /* all culprits of the interval */
 };
+
+/*
+ * A3: the last BLAME_SEGS run segments on each CPU (who ran, from when to
+ * when), written by sched_switch on that CPU. Idle is not recorded.
+ */
+struct seg {
+	__u64 start, end;
+	__u32 pid, tid;
+	char comm[BLAME_COMM_LEN];
+};
+
+struct cpu_segs {
+	__u64 cur_start; /* when the task now on this CPU was switched in */
+	__u32 head;
+	__u32 pad;
+	struct seg s[BLAME_SEGS];
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct cpu_segs);
+} cpu_segs SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -74,40 +103,118 @@ struct {
 	__type(value, struct runq);
 } runq_hist SEC(".maps");
 
+/* A3: the distinct culprits of one wait, merged by tid. */
+struct culprit_set {
+	struct culprit c[BLAME_CULPRITS];
+};
+
+/*
+ * A3: add `src` (its ran_ns of run time) to the set. When the set is full,
+ * the smallest one gives way to a bigger one. A global function: the
+ * verifier checks it once instead of at every call site (else E2BIG).
+ */
+__noinline int add_culprit(struct culprit_set *set, const struct culprit *src)
+{
+	int j, slot = -1;
+	__u64 min = ~0ULL;
+
+	if (!set || !src || !src->ran_ns)
+		return 0;
+#pragma unroll
+	for (j = 0; j < BLAME_CULPRITS; j++) {
+		if (set->c[j].ran_ns && set->c[j].tid == src->tid) {
+			set->c[j].ran_ns += src->ran_ns;
+			return 0;
+		}
+		if (set->c[j].ran_ns < min) {
+			min = set->c[j].ran_ns;
+			slot = j;
+		}
+	}
+	if (slot < 0 || slot >= BLAME_CULPRITS || src->ran_ns <= min)
+		return 0;
+	set->c[slot] = *src;
+	return 0;
+}
+
+/*
+ * Copy the biggest culprit of the set to *out and return the time of all of
+ * them; *out is left alone (and 0 returned) if the set is empty.
+ */
+static __always_inline __u64 top_culprit(const struct culprit *c,
+					 struct culprit *out)
+{
+	__u64 best = 0, total = 0;
+	int j, top = -1;
+
+#pragma unroll
+	for (j = 0; j < BLAME_CULPRITS; j++) {
+		total += c[j].ran_ns;
+		if (c[j].ran_ns > best) {
+			best = c[j].ran_ns;
+			top = j;
+		}
+	}
+#pragma unroll
+	for (j = 0; j < BLAME_CULPRITS; j++)
+		if (j == top)
+			*out = c[j];
+	return total;
+}
+
 struct overlap_ctx {
 	__u32 tid;
+	__u32 want_cul; /* A3: also collect the intervals' culprits */
 	__u64 a, b, sum;
+	__u64 cul_total;
+	struct culprit_set set;
+	struct culprit tmp;
 };
 
 static long overlap_cb(__u32 i, void *data)
 {
 	struct overlap_ctx *c = data;
 	struct runq *rq = bpf_map_lookup_elem(&runq_hist, &c->tid);
-	__u64 s, e;
+	__u32 k = i & (BLAME_RUNQ_HIST - 1);
+	__u64 s, e, s0, e0, len;
+	struct culprit *cu;
 
 	if (!rq)
 		return 1;
-	s = rq->start[i & (BLAME_RUNQ_HIST - 1)];
-	e = rq->end[i & (BLAME_RUNQ_HIST - 1)];
+	s = s0 = rq->start[k];
+	e = e0 = rq->end[k];
 	if (s < c->a)
 		s = c->a;
 	if (e > c->b)
 		e = c->b;
-	if (e > s)
-		c->sum += e - s;
+	if (e <= s)
+		return 0;
+	c->sum += e - s;
+	if (!c->want_cul)
+		return 0;
+	/* Only part of the interval may fall in the window: scale. */
+	len = e0 - s0;
+	cu = &rq->cul[k];
+	if (cu->ran_ns && len) {
+		c->tmp = *cu;
+		c->tmp.ran_ns = cu->ran_ns * (e - s) / len;
+		add_culprit(&c->set, &c->tmp);
+		c->cul_total += rq->cul_total[k] * (e - s) / len;
+	}
 	return 0;
 }
 
-/* Time thread `tid` spent runnable (not running) inside [a, b]. */
-static __always_inline __u64 runnable_overlap(__u32 tid, __u32 n, __u64 a,
-					      __u64 b)
+/* Time thread `c->tid` spent runnable (not running) inside [a, b]. */
+static __always_inline __u64 runnable_overlap(struct overlap_ctx *c, __u32 n,
+					      __u64 a, __u64 b)
 {
-	struct overlap_ctx c = {.tid = tid, .a = a, .b = b};
-
+	c->a = a;
+	c->b = b;
+	c->sum = 0;
 	if (b <= a || !n)
 		return 0;
-	bpf_loop(n, overlap_cb, &c, 0);
-	return c.sum;
+	bpf_loop(n, overlap_cb, c, 0);
+	return c->sum;
 }
 
 static __always_inline void count(__u32 which)
@@ -132,7 +239,8 @@ __noinline int emit_packet(__u64 ptr, __u64 size, __u64 now, __u32 tid,
 			   __u64 enter_ns)
 {
 	struct runq *rq;
-	__u64 total, wait, queued = 0, kernel, oldest;
+	__u64 total, wait, queued = 0, kernel, oldest, cul_total;
+	struct overlap_ctx oc = {.tid = tid};
 	__u32 n = 0, truncated = 0;
 	__u8 buf[PKT_UNIX_SIZE] = {};
 	struct msg_event *e;
@@ -175,12 +283,13 @@ __noinline int emit_packet(__u64 ptr, __u64 size, __u64 now, __u32 tid,
 			truncated = oldest > ts;
 		}
 	}
-	wait = runnable_overlap(tid, n, ts, now);
 	if (enter_ns > ts) {
 		/* The packet waited in the socket before this read started. */
 		queued = enter_ns - ts;
-		queued -= runnable_overlap(tid, n, ts, enter_ns);
+		queued -= runnable_overlap(&oc, n, ts, enter_ns);
 	}
+	oc.want_cul = culprit_enabled;
+	wait = runnable_overlap(&oc, n, ts, now);
 	if (wait > total)
 		wait = total;
 	if (queued > total - wait)
@@ -204,6 +313,15 @@ __noinline int emit_packet(__u64 ptr, __u64 size, __u64 now, __u32 tid,
 	e->kernel_ns = kernel;
 	e->truncated = truncated;
 	e->pad = 0;
+	/* A3: the task that held the CPU longest during this wait. */
+	__builtin_memset(&e->culprit, 0, sizeof(e->culprit));
+	cul_total = top_culprit(oc.set.c, &e->culprit);
+	if (e->culprit.ran_ns > wait)
+		e->culprit.ran_ns = wait;
+	/* Interval totals see culprits beyond the BLAME_CULPRITS kept here. */
+	if (oc.cul_total > cul_total)
+		cul_total = oc.cul_total;
+	e->culprit_total_ns = cul_total < wait ? cul_total : wait;
 	bpf_ringbuf_submit(e, 0);
 	count(BLAME_MESSAGES);
 	return 0;
@@ -318,15 +436,80 @@ int BPF_PROG(blame_wakeup_new, struct task_struct *p)
 	return 0;
 }
 
+struct seg_ctx {
+	__u64 a, b;
+	__u32 cpu;
+	__u32 pad;
+	struct culprit_set set;
+	struct culprit tmp;
+};
+
+/* A3: add segment i of this CPU's ring, clipped to [a, b], to the culprits. */
+static long seg_cb(__u32 i, void *data)
+{
+	struct seg_ctx *c = data;
+	__u32 zero = 0;
+	struct cpu_segs *cs = bpf_map_lookup_elem(&cpu_segs, &zero);
+	struct seg *sg;
+	__u64 s, e;
+
+	if (!cs)
+		return 1;
+	sg = &cs->s[i & (BLAME_SEGS - 1)];
+	s = sg->start;
+	e = sg->end;
+	if (s < c->a)
+		s = c->a;
+	if (e > c->b)
+		e = c->b;
+	if (e > s && sg->tid) {
+		c->tmp.ran_ns = e - s;
+		c->tmp.tid = sg->tid;
+		c->tmp.pid = sg->pid;
+		c->tmp.cpu = c->cpu;
+		__builtin_memcpy(c->tmp.comm, sg->comm, BLAME_COMM_LEN);
+		add_culprit(&c->set, &c->tmp);
+	}
+	return 0;
+}
+
+/* A3: close the segment of `prev` on this CPU and open the next one. */
+static __always_inline void record_segment(struct task_struct *prev, __u64 now)
+{
+	__u32 zero = 0;
+	struct cpu_segs *cs = bpf_map_lookup_elem(&cpu_segs, &zero);
+	struct seg *sg;
+	__u32 tid;
+
+	if (!cs)
+		return;
+	tid = BPF_CORE_READ(prev, pid);
+	if (cs->cur_start && tid) {
+		sg = &cs->s[cs->head & (BLAME_SEGS - 1)];
+		sg->start = cs->cur_start;
+		sg->end = now;
+		sg->tid = tid;
+		sg->pid = BPF_CORE_READ(prev, tgid);
+		bpf_probe_read_kernel_str(sg->comm, sizeof(sg->comm),
+					  prev->comm);
+		cs->head++;
+	}
+	cs->cur_start = now;
+}
+
 SEC("tp_btf/sched_switch")
 int BPF_PROG(blame_switch, bool preempt, struct task_struct *prev,
 	     struct task_struct *next, unsigned int prev_state)
 {
 	static const struct runq zero_rq;
 	__u64 now = bpf_ktime_get_ns();
+	struct seg_ctx sc = {};
 	struct runq *rq;
 	__u64 *since;
 	__u32 tid, i;
+
+	if (culprit_enabled)
+		record_segment(prev, now);
 
 	/* Preempted while still runnable: it waits for a CPU from now on. */
 	if (prev_state == 0)
@@ -348,6 +531,16 @@ int BPF_PROG(blame_switch, bool preempt, struct task_struct *prev,
 		i = rq->head & (BLAME_RUNQ_HIST - 1);
 		rq->start[i] = *since;
 		rq->end[i] = now;
+		/* A3: who ran on this CPU while the consumer waited for it. */
+		__builtin_memset(&rq->cul[i], 0, sizeof(rq->cul[i]));
+		rq->cul_total[i] = 0;
+		if (culprit_enabled) {
+			sc.a = *since;
+			sc.b = now;
+			sc.cpu = bpf_get_smp_processor_id();
+			bpf_loop(BLAME_SEGS, seg_cb, &sc, 0);
+			rq->cul_total[i] = top_culprit(sc.set.c, &rq->cul[i]);
+		}
 		rq->head++;
 		if (rq->n < BLAME_RUNQ_HIST)
 			rq->n++;

@@ -252,9 +252,6 @@ int main(int argc, char **argv)
 	if (opts.diagnose || opts.rank)
 		info("Note: --diagnose and --rank are not built yet; "
 		     "ignored\n");
-	if (opts.culprit)
-		info("Note: --culprit is not built yet; showing the "
-		     "breakdown\n");
 
 	if (opts.cmd) {
 		child = spawn_stopped(opts.cmd);
@@ -306,6 +303,7 @@ int main(int argc, char **argv)
 	if (opts.latency) {
 		struct blame_cfg bc = {
 			.breakdown = opts.breakdown,
+			.culprit = opts.culprit,
 			.slower_than_us = opts.slower_than_us,
 		};
 

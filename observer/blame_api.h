@@ -1,4 +1,4 @@
-/* A1 per-message latency: interface used by main.c. */
+/* A1 per-message latency (A2 breakdown, A3 culprit): interface used by main.c. */
 #ifndef BLAME_API_H
 #define BLAME_API_H
 
@@ -8,6 +8,7 @@
 /* What to print (from the CLI, #47). Filters only drop message event lines. */
 struct blame_cfg {
 	bool breakdown;	       /* A2 keys in events and Samples */
+	bool culprit;	       /* A3: who held the consumer's CPU */
 	double slower_than_us; /* 0 = all messages */
 	char symbol[8];	       /* "" = all symbols */
 };
