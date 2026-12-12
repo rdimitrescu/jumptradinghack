@@ -1,87 +1,59 @@
 # Feature catalogue
 
-The source for feature issues: one row becomes one issue, created by hand with
-the **Observer feature** template (`.github/ISSUE_TEMPLATE/feature.md`). Put
-the Feature ID in the issue title, e.g. `[F01] Per-syscall breakdown`.
+The features of **µblame**, taken from `docs/PLAN.md`, the team plan. Nothing
+else gets built. Each row has its issue (label `feature`). Features are
+shared, not assigned: anyone picks one up by claiming it (`docs/WORKFLOW.md`). Other ideas exist
+only as issues labelled `idea` (#17-#41): decide before building any of them.
 
-Size: **S** < 1 h, **M** 1-2 h, **L** > 2 h. Priority: **P1** first.
+**Feature freeze: 15:30. Handover: 17:00.** If time runs short, cut in this
+order: agent loop (G) → regression test (E) → fix ranking (B). The minimum that
+still wins: foundation + A + C + report.
 
-## Product
+Size: **S** < 1 h, **M** 1-2 h, **L** > 2 h.
 
-Everything ships as **one `observer` binary**. Every feature adds to the same
-**Sample** line (required keys first and unchanged, extra keys appended) or
-emits its own event lines with an `"event"` key. F00 makes each feature a
-separate module, so features can be built one per agent without touching each
-other's files.
+## Act 1: Foundation
 
-## Foundation
+| ID | Issue | Feature | Size | Depends on |
+| -- | ----- | ------- | ---- | ---------- |
+| F1 | #4 | ✅ Done (`24a215a`). Launch mode `observer -- <cmd>`: the Observer starts the Target, attaches, then lets it run, so market-data and every first syscall are seen; `run.sh` defaults to it | M | none |
+| F2 | #6 | `.gitignore` for workload output (`updates.log`) | S | none |
 
-| ID | Feature | Pri | Size | Depends on |
-| -- | ------- | --- | ---- | ---------- |
-| F00 | Feature module layout: `observer/features/<name>.{bpf.c,c}`, a module table in `main.c`; required syscall stats become the first module with byte-identical output | P1 | M | none |
-| F99 | Launch mode `observer -- <cmd>` + re-collect market-data (colleague) | P1 | M | none |
+## Act 2: The product
 
-## Syscalls
+| ID | Issue | Feature | Size | Depends on |
+| -- | ----- | ------- | ---- | ---------- |
+| A1 | #7 | Per-message latency: on `recvfrom`/`read`/`readv` exit, read `PacketData` from the user buffer and compute latency in the kernel; events through a ring buffer. Own BPF file (`observer/blame.bpf.c`) with its own skeleton | L | none |
+| A2 | #8 | Breakdown of each message's latency: queued / waiting for CPU / kernel delivery (`sched_wakeup`, `sched_switch`) | M | A1 |
+| A3 | #9 | Culprit: who held the consumer's CPU between wakeup and switch-in (comm, pid, duration); IRQ/softirq if time allows | M | A2 |
+| B | #10 | Fix ranking: counterfactual p99 per culprit, userspace only | M | A3 |
+| C | #11 | Own cost: `bpf_enable_stats` run time per program in every Sample, plus a with/without benchmark (5 runs, mean and deviation) | S | none |
+| D | #12 | Structured diagnostic JSON (`finding`, `culprit`, `evidence`, `fix`, `expected_p99_us`, `confidence`) | S | A3 |
 
-| ID | Feature | Pri | Size | Depends on |
-| -- | ------- | --- | ---- | ---------- |
-| F01 | Per-syscall breakdown: count, errors, histogram per syscall name | P1 | S | F00 |
-| F02 | Top-N slowest syscalls per Interval (syscall, duration, thread) | P2 | M | F00, F20 |
-| F03 | Tail-latency percentiles: log2 histograms with p50/p99/p99.9 | P1 | S | F00 |
-| F04 | Latency alerts: threshold exceeded -> log syscall, duration, runnable delay during it | P3 | M | F08, F20 |
-| F05 | User stack traces for slow syscalls (`bpf_get_stack()`) | P3 | L | F20 |
+## Act 3: The loop
 
-## Scheduler
+| ID | Issue | Feature | Size | Depends on |
+| -- | ----- | ------- | ---- | ---------- |
+| E | #13 | CI regression test on counts (syscalls/msg, context switches/msg, page faults/msg); demo: `io-intensive/net-sock-iovec` vs `io-intensive/net-sock` | M | none |
+| G | #15 | Agent loop demo: an agent applies the suggested fix, µblame reruns and confirms the p99 change | M | B, D |
 
-| ID | Feature | Pri | Size | Depends on |
-| -- | ------- | --- | ---- | ---------- |
-| F06 | CPU time and `cpu_percent` (`sched_switch`) | P1 | S | F00 |
-| F07 | Context switches and CPU migrations | P1 | S | F00 |
-| F08 | Runnable delay + histogram (`sched_wakeup`, `sched_wakeup_new`, `sched_switch`) | P1 | M | F00 |
-| F09 | Off-CPU time split runnable vs. blocked + histogram | P1 | M | F00 |
-| F10 | Wake-up chain: who wakes the Target, and producer-wakeup to consumer-run latency per IPC Variant | P1 | M | F00 |
-| F11 | IRQ/softirq interference on the Target's CPU | P3 | M | F00 |
+## Act 4: Scenarios
 
-## Memory and I/O
+| ID | Issue | Feature | Size | Depends on |
+| -- | ----- | ------- | ---- | ---------- |
+| F | #14 | Scenarios with cgroups and stress-ng: CPU quota, memory limit, noisy neighbour on the consumer's core | M | none |
 
-| ID | Feature | Pri | Size | Depends on |
-| -- | ------- | --- | ---- | ---------- |
-| F12 | Page faults (minor/major) and RSS, without `/proc` | P2 | M | F00 |
-| F13 | I/O per resource: bytes/ops per file, socket, pipe | P2 | M | F00 |
-| F14 | Block I/O latency, attributed to the Target where possible | P3 | M | F00 |
-| F15 | Socket receive-queue depth (how far behind the feed the consumer is) | P2 | M | F00 |
-| F16 | Futex contention: wait time per lock address | P2 | M | F00 |
+## Report and demo
 
-## Observer
+| ID | Issue | Feature | Size | Depends on |
+| -- | ----- | ------- | ---- | ---------- |
+| H | #16 | Plot script for `results/*.json` (graphs for `REPORT.md`) | S | none |
+| J | #42 | Final root `REPORT.md` | M | all features |
+| K | #43 | Demo script and final run | M | all features |
 
-| ID | Feature | Pri | Size | Depends on |
-| -- | ------- | --- | ---- | ---------- |
-| F17 | CLI options: interval, output file, duration (coordinate with F99) | P2 | S | F00, F99 |
-| F18 | Several processes / whole process tree, per-PID lines | P2 | M | F00 |
-| F19 | Thread lifecycle events (`thread_start`, `thread_exit`) | P2 | S | F00 |
-| F20 | Ring buffer event stream (`BPF_MAP_TYPE_RINGBUF`) | P2 | M | F00 |
-| F21 | Logging levels (`-v`, `-q`) and separate diagnostics log | P3 | S | F00 |
-| F22 | Observer overhead: with/without timings + BPF program run time | P1 | S | F00 |
+## Code quality: testing pipeline
 
-## Application metrics
-
-| ID | Feature | Pri | Size | Depends on |
-| -- | ------- | --- | ---- | ---------- |
-| F23 | uprobes on workload functions (e.g. `map_set`) for messages/s, no workload changes | P3 | M | F00 |
-
-## Analysis and tooling
-
-| ID | Feature | Pri | Size | Depends on |
-| -- | ------- | --- | ---- | ---------- |
-| F24 | Plot script: PNGs from `results/*.json` | P1 | S | none |
-| F25 | Live terminal dashboard for the demo | P3 | M | F00 |
-| F26 | New scenarios: `stress-ng` load, bursts, slow consumer, `taskset` pinning | P2 | M | none |
-| F27 | Comparison with `strace -c`, `perf trace`, `bpftrace` (accuracy, overhead) | P2 | S | none |
-
-## Code quality
-
-| ID | Feature | Pri | Size | Depends on |
-| -- | ------- | --- | ---- | ---------- |
-| F28 | CI: GitHub Action that builds everything | P2 | S | none |
-| F29 | Unit tests for user-side helpers (deferred: tests skipped for now) | P3 | S | F00 |
-| F30 | Scripts use `sudo -n` so they work with the sudoers rule | P1 | S | none |
+| ID | Issue | Feature | Size | Depends on |
+| -- | ----- | ------- | ---- | ---------- |
+| T1 | #44 | CI on every push: `bazel build //...`, `clang-format`, `shellcheck`, README badge | S | none |
+| T2 | #45 | Unit tests for user-side helpers (`bazel test //...`), run in CI | S | T1 |
+| T3 | #46 | BPF smoke test: launch mode on market-data must produce data; locally and in CI if the runner allows | M | T1 |
