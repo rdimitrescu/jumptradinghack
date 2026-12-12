@@ -7,7 +7,8 @@ demo only**. The product is the CLI; the TUI just renders its stream, so CI and
 agents keep using the same JSON. It has no logic beyond aggregating for display.
 
 ```console
-sudo ublame --culprit -- ./md-unix-consumer | tools/tui.py      # live
+sudo ublame --tui -- ./md-unix-consumer                         # live, one command
+sudo ublame --culprit -- ./md-unix-consumer | tools/tui.py      # the same, as a pipe
 tools/tui.py results/scenarios/neighbour-market-data-unix.json --replay   # paced by message timestamps
 tools/tui.py FILE --once                                         # print the final frame and exit
 ```

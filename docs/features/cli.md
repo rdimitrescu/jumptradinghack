@@ -16,7 +16,7 @@ ublame PID                         (assignment form, used by run.sh)
 | Target | `-- COMMAND` (launch mode, F99), `-p/--pid PID` |
 | Features | `--latency` (A1), `--breakdown` (A2), `--culprit` (A3), `--cost` (C), `--diagnose` (D), `--rank` (B), `--all` |
 | Filters | `--slower-than T` (`50us`, `2ms`, `1s`; bare number = µs), `--symbol SYM` |
-| Output | `-i/--interval T` (default 1s), `-d/--duration T`, `-o/--output FILE`, `-q/--quiet`, `-v/--verbose`, `-h/--help` |
+| Output | `--tui` (live view instead of JSON, see below), `-i/--interval T` (default 1s), `-d/--duration T`, `-o/--output FILE`, `-q/--quiet`, `-v/--verbose`, `-h/--help` |
 
 Flags imply what they need: `--culprit` → `--breakdown` → `--latency`; a filter
 turns on `--latency`. `--cost`, `--diagnose`, `--rank` and `--culprit` are
@@ -67,3 +67,16 @@ sudo ublame --breakdown --slower-than 1ms -- ./md-unix-consumer \
 # Feed the demo TUI (#37)
 sudo ublame --all -- ./md-unix-consumer | tools/tui.py
 ```
+
+## `--tui`
+
+`ublame --tui ...` is the same as `ublame ... | tools/tui.py`, in one command:
+the observer starts `tools/tui.py` as a child **as the invoking user** (not root,
+`SUDO_UID`), pipes its JSON lines into it and keeps the terminal free of its own
+messages. Alone, `--tui` turns on `--culprit` (latency, breakdown, culprit); explicit
+feature flags are kept as given. `--tui` with `-o` is an error. When the Target exits
+the TUI keeps the last frame ("target exited · Ctrl-C to quit"); Ctrl-C ends both.
+`tools/tui.py` is found by walking up from the current directory, or via `$UBLAME_TUI`.
+
+Checked in a pseudo-terminal (`script`): the TUI process runs as `alex`, renders
+live, and Ctrl-C leaves no process behind. `cli_test` covers the flag.

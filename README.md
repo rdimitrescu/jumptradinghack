@@ -16,6 +16,7 @@ sudo $O 1234                            # assignment form: required syscall Samp
 sudo $O -- ./md-unix-consumer           # launch mode: observed from its first syscall
 sudo $O --latency --breakdown --slower-than 40us -- ./md-unix-consumer
 sudo $O --symbol AMZN -p 1234 | jq 'select(.event=="message")'
+sudo $O --tui -- ./md-unix-consumer        # live terminal view (demo)
 sudo $O --help
 ```
 
@@ -25,6 +26,7 @@ sudo $O --help
 | `--breakdown` | `queued_us` / `wait_cpu_us` / `kernel_us` per message (A2) |
 | `--culprit`, `--cost`, `--diagnose`, `--rank`, `--all` | A3, C, D, B (as they land) |
 | `--slower-than T`, `--symbol SYM` | filters: drop message lines only, Samples always print |
+| `--tui` | live terminal view (`tools/tui.py`) instead of JSON; alone it turns on `--culprit` |
 | `-i T`, `-d T`, `-o FILE`, `-q`, `-v` | interval, duration, output file, quiet, verbose |
 
 Details: `docs/features/cli.md`; one write-up per feature in `docs/features/`.

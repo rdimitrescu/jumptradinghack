@@ -1,3 +1,4 @@
+#define _GNU_SOURCE /* pipe2 */
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -129,6 +130,73 @@ static pid_t spawn_stopped(char **argv)
 	return child;
 }
 
+/*
+ * --tui: tools/tui.py, found via $UBLAME_TUI or by walking up from the
+ * current directory (run.sh and the scenarios run from a workload directory).
+ */
+static int find_tui(char *path, size_t len)
+{
+	const char *env = getenv("UBLAME_TUI");
+	char dir[PATH_MAX];
+	char *slash;
+
+	if (env && !access(env, R_OK)) {
+		snprintf(path, len, "%s", env);
+		return 0;
+	}
+	if (!getcwd(dir, sizeof(dir)))
+		return -1;
+	for (;;) {
+		snprintf(path, len, "%s/tools/tui.py", dir);
+		if (!access(path, R_OK))
+			return 0;
+		slash = strrchr(dir, '/');
+		if (!slash || slash == dir)
+			return -1;
+		*slash = '\0';
+	}
+}
+
+/*
+ * Starts the TUI as the invoking user, reading our stdout through a pipe.
+ * Returns its PID, or -1.
+ */
+static pid_t start_tui(void)
+{
+	char path[PATH_MAX];
+	int fds[2];
+	pid_t pid;
+
+	if (find_tui(path, sizeof(path))) {
+		fprintf(stderr, "--tui: tools/tui.py not found (run from the "
+				"repository or set UBLAME_TUI)\n");
+		return -1;
+	}
+	if (pipe2(fds, O_CLOEXEC)) {
+		perror("pipe");
+		return -1;
+	}
+	pid = fork();
+	if (pid < 0) {
+		perror("fork");
+		return -1;
+	}
+	if (pid == 0) {
+		if (dup2(fds[0], STDIN_FILENO) < 0 || drop_privileges())
+			_exit(127);
+		execlp("python3", "python3", path, (char *)NULL);
+		perror("python3");
+		_exit(127);
+	}
+	close(fds[0]);
+	if (dup2(fds[1], STDOUT_FILENO) < 0) {
+		perror("dup2");
+		return -1;
+	}
+	close(fds[1]);
+	return pid;
+}
+
 static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 		       int ncpus, struct syscall_stats *total)
 {
@@ -234,6 +302,7 @@ int main(int argc, char **argv)
 	int err;
 
 	long long stop_at = 0;
+	pid_t tui = -1;
 
 	switch (cli_parse(argc, argv, &opts, stderr)) {
 	case CLI_HELP:
@@ -245,6 +314,12 @@ int main(int argc, char **argv)
 		break;
 	}
 	libbpf_set_print(libbpf_print);
+	if (opts.tui) {
+		opts.verbosity = -1; /* the TUI owns the terminal */
+		tui = start_tui();
+		if (tui < 0)
+			return 1;
+	}
 	if (opts.outfile && !freopen(opts.outfile, "w", stdout)) {
 		fprintf(stderr, "Cannot open %s: %s\n", opts.outfile,
 			strerror(errno));
@@ -325,7 +400,8 @@ int main(int argc, char **argv)
 		cost_add_object(blame_object());
 	}
 	/* run.sh waits for this line, so it is printed even with -q. */
-	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+	if (!opts.tui)
+		fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 	if (opts.duration_ms)
 		stop_at = now_ms() + opts.duration_ms;
 	if (child > 0 && kill(child, SIGCONT)) {
@@ -371,6 +447,12 @@ out:
 	}
 	cost_close();
 	blame_close();
+	if (tui > 0) {
+		/* EOF tells the TUI the run is over; it stays up until Ctrl-C. */
+		fclose(stdout);
+		while (waitpid(tui, NULL, 0) < 0 && errno == EINTR)
+			;
+	}
 	observer_bpf__destroy(skel);
 	free(percpu);
 	if (pidfd >= 0)

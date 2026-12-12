@@ -27,7 +27,8 @@ struct cli_opts {
 	long interval_ms;    /* Sample period, default 1000 */
 	long duration_ms;    /* 0 = until the Target exits or Ctrl-C */
 	const char *outfile; /* NULL = stdout */
-	int verbosity;	     /* -1 quiet, 0 normal, 1 verbose */
+	bool tui;      /* render with tools/tui.py instead of JSON on stdout */
+	int verbosity; /* -1 quiet, 0 normal, 1 verbose */
 };
 
 enum cli_result {

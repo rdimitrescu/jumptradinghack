@@ -196,7 +196,7 @@ def events_panel(s):
 
 def render(s):
     with s.lock:
-        status = "done" if s.done else "live"
+        status = "target exited · Ctrl-C to quit" if s.done else "live"
         header = Text(f" µblame  pid {s.pid or '?'}  ·  {s.samples} Samples  ·  {status}  ·  "
                       f"{time.monotonic() - s.start:.0f}s ", style="bold white on blue")
         layout = Layout()

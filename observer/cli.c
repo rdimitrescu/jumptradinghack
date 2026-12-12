@@ -61,6 +61,10 @@ void cli_usage(FILE *f, const char *prog)
 		"seconds)\n"
 		"  -o, --output FILE      write JSON lines to FILE instead of "
 		"stdout\n"
+		"      --tui              live terminal view (tools/tui.py) "
+		"instead "
+		"of JSON;\n"
+		"                         alone it turns on --culprit\n"
 		"  -q, --quiet            no informational messages on stderr\n"
 		"  -v, --verbose          libbpf debug output on stderr\n"
 		"  -h, --help             this help\n"
@@ -118,6 +122,7 @@ enum {
 	OPT_ALL,
 	OPT_SLOWER,
 	OPT_SYMBOL,
+	OPT_TUI,
 };
 
 enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
@@ -136,6 +141,7 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 		{"interval", required_argument, NULL, 'i'},
 		{"duration", required_argument, NULL, 'd'},
 		{"output", required_argument, NULL, 'o'},
+		{"tui", no_argument, NULL, OPT_TUI},
 		{"quiet", no_argument, NULL, 'q'},
 		{"verbose", no_argument, NULL, 'v'},
 		{"help", no_argument, NULL, 'h'},
@@ -230,6 +236,9 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 		case 'o':
 			o->outfile = optarg;
 			break;
+		case OPT_TUI:
+			o->tui = true;
+			break;
 		case 'q':
 			o->verbosity = -1;
 			break;
@@ -253,6 +262,15 @@ enum cli_result cli_parse(int argc, char **argv, struct cli_opts *o, FILE *err)
 
 	if (o->symbol[0] || o->slower_than_us > 0)
 		o->latency = true; /* filters apply to message events */
+	if (o->tui) {
+		if (o->outfile) {
+			fprintf(err, "%s: --tui and -o are exclusive\n", prog);
+			return CLI_ERROR;
+		}
+		/* The TUI is about messages: without a feature, show everything. */
+		if (!o->latency && !o->cost && !o->diagnose && !o->rank)
+			o->latency = o->breakdown = o->culprit = true;
+	}
 
 	if (optind < argc) {
 		bool after_dashdash =

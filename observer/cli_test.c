@@ -71,6 +71,24 @@ static void test_filters_and_output(void)
 	CHECK(o.verbosity == -1);
 }
 
+static void test_tui(void)
+{
+	struct cli_opts o;
+	char **a = ARGV("--tui", "-p", "7");
+	char **b = ARGV("--tui", "--latency", "-p", "7");
+	char **c = ARGV("--tui", "-o", "f.json", "-p", "7");
+
+	CHECK(parse(ARGC(ARGV("--tui", "-p", "7")), a, &o) == CLI_OK);
+	CHECK(o.tui && o.culprit && o.breakdown && o.latency);
+
+	CHECK(parse(ARGC(ARGV("--tui", "--latency", "-p", "7")), b, &o) ==
+	      CLI_OK);
+	CHECK(o.tui && o.latency && !o.culprit); /* explicit features kept */
+
+	CHECK(parse(ARGC(ARGV("--tui", "-o", "f.json", "-p", "7")), c, &o) ==
+	      CLI_ERROR);
+}
+
 static void test_durations(void)
 {
 	double us;
@@ -111,6 +129,7 @@ int main(void)
 	test_assignment_forms();
 	test_features_imply();
 	test_filters_and_output();
+	test_tui();
 	test_durations();
 	test_errors();
 	return TEST_RESULT("cli_test");
