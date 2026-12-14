@@ -1,8 +1,6 @@
-# µblame
+# µblame - Git blame for microseconds
 
-### Git blame for microseconds
-
-#### Lăcătuș Tudor-Alexandru, Dimitrescu Robert-Sebastian | Group 322CA | Team 12 µblame
+### Jumptrading OS Hackathon final submission 
 
 ![µblame running in the terminal](docs/img/report/demo.gif)
 
