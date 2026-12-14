@@ -1,6 +1,6 @@
 # µblame - Git blame for microseconds
 
-### Jumptrading OS Hackathon final submission 
+### eBPF latency observer that tells you why each message was slow. 🥇 1st place, Jump Trading OS Hackathon @ UPB.
 
 ![µblame running in the terminal](docs/img/report/demo.gif)
 
